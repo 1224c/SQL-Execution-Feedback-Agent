@@ -1,0 +1,1135 @@
+[
+  {
+    "case_id": "E3-01",
+    "description": "单节点复用现有执行单元",
+    "workflow": {
+      "workflow_id": "workflow_E3-01",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT COUNT(*) AS employees FROM employee",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "SUCCESS",
+      "states": {
+        "A": "SUCCESS"
+      },
+      "planned_order": [
+        "A"
+      ],
+      "actual_order": [
+        "A"
+      ],
+      "submitted_sql_count": 1,
+      "bindings": {},
+      "failure_reasons": {},
+      "feedback": {},
+      "references": {
+        "A": "SELECT SUM(1) AS employees FROM employee"
+      }
+    }
+  },
+  {
+    "case_id": "E3-02",
+    "description": "独立节点按输入顺序执行",
+    "workflow": {
+      "workflow_id": "workflow_E3-02",
+      "tasks": [
+        {
+          "task_id": "B",
+          "sql": "SELECT region, SUM(sales_amount) AS total FROM sales GROUP BY region",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department WHERE department_name = 'Engineering'",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "SUCCESS",
+      "states": {
+        "B": "SUCCESS",
+        "A": "SUCCESS"
+      },
+      "planned_order": [
+        "B",
+        "A"
+      ],
+      "actual_order": [
+        "B",
+        "A"
+      ],
+      "submitted_sql_count": 2,
+      "bindings": {},
+      "failure_reasons": {},
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-03",
+    "description": "链式依赖，文件顺序与依赖顺序相反",
+    "workflow": {
+      "workflow_id": "workflow_E3-03",
+      "tasks": [
+        {
+          "task_id": "C",
+          "sql": "SELECT name FROM employee WHERE id = :employee_id",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {
+            "employee_id": {
+              "source_task": "B",
+              "column": "employee_id"
+            }
+          }
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT MAX(id) AS employee_id FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department WHERE department_name = 'Engineering'",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "SUCCESS",
+      "states": {
+        "C": "SUCCESS",
+        "B": "SUCCESS",
+        "A": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C"
+      ],
+      "actual_order": [
+        "A",
+        "B",
+        "C"
+      ],
+      "submitted_sql_count": 3,
+      "bindings": {
+        "B": {
+          "department_id": 1
+        },
+        "C": {
+          "employee_id": 2
+        }
+      },
+      "failure_reasons": {},
+      "feedback": {},
+      "references": {
+        "C": "SELECT e.name FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering' ORDER BY e.id DESC LIMIT 1"
+      }
+    }
+  },
+  {
+    "case_id": "E3-04",
+    "description": "分支依赖，工程部门结果传给人数与平均工资统计",
+    "workflow": {
+      "workflow_id": "workflow_001",
+      "tasks": [
+        {
+          "task_id": "sql_1",
+          "sql": "SELECT id AS department_id FROM department WHERE department_name = 'Engineering'",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "sql_2",
+          "sql": "SELECT COUNT(*) AS employee_count FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "sql_1"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "sql_1",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "sql_3",
+          "sql": "SELECT AVG(salary) AS avg_salary FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "sql_1"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "sql_1",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "sql_4",
+          "sql": "SELECT region, SUM(sales_amount) AS total FROM sales GROUP BY region",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "SUCCESS",
+      "states": {
+        "sql_1": "SUCCESS",
+        "sql_2": "SUCCESS",
+        "sql_3": "SUCCESS",
+        "sql_4": "SUCCESS"
+      },
+      "planned_order": [
+        "sql_1",
+        "sql_2",
+        "sql_3",
+        "sql_4"
+      ],
+      "actual_order": [
+        "sql_1",
+        "sql_2",
+        "sql_3",
+        "sql_4"
+      ],
+      "submitted_sql_count": 4,
+      "bindings": {
+        "sql_2": {
+          "department_id": 1
+        },
+        "sql_3": {
+          "department_id": 1
+        }
+      },
+      "failure_reasons": {},
+      "feedback": {},
+      "references": {
+        "sql_2": "SELECT COUNT(*) AS employee_count FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering'",
+        "sql_3": "SELECT AVG(e.salary) AS avg_salary FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering'",
+        "sql_4": "SELECT s.region, SUM(s.sales_amount) FROM sales AS s GROUP BY s.region"
+      }
+    }
+  },
+  {
+    "case_id": "E3-05",
+    "description": "汇聚依赖，两个上游都提供标量",
+    "workflow": {
+      "workflow_id": "workflow_E3-05",
+      "tasks": [
+        {
+          "task_id": "C",
+          "sql": "SELECT name FROM employee WHERE department_id = :department_id AND age > :minimum_age",
+          "depends_on": [
+            "A",
+            "B"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            },
+            "minimum_age": {
+              "source_task": "B",
+              "column": "minimum_age"
+            }
+          }
+        },
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department WHERE department_name = 'Engineering'",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT MIN(age) AS minimum_age FROM employee",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "SUCCESS",
+      "states": {
+        "C": "SUCCESS",
+        "A": "SUCCESS",
+        "B": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C"
+      ],
+      "actual_order": [
+        "A",
+        "B",
+        "C"
+      ],
+      "submitted_sql_count": 3,
+      "bindings": {
+        "C": {
+          "department_id": 1,
+          "minimum_age": 24
+        }
+      },
+      "failure_reasons": {},
+      "feedback": {},
+      "references": {
+        "C": "SELECT e.name FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering' AND e.age > (SELECT MIN(age) FROM employee)"
+      }
+    }
+  },
+  {
+    "case_id": "E3-06",
+    "description": "根节点失败，后续多级阻塞",
+    "workflow": {
+      "workflow_id": "workflow_E3-06",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT employee_age FROM employee",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "C",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "FAILED",
+      "states": {
+        "A": "FAILED",
+        "B": "BLOCKED",
+        "C": "BLOCKED"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C"
+      ],
+      "actual_order": [
+        "A"
+      ],
+      "submitted_sql_count": 1,
+      "bindings": {},
+      "failure_reasons": {},
+      "feedback": {
+        "A": {
+          "error_type": "UNKNOWN_COLUMN",
+          "error_code": 1054,
+          "stage": "execution",
+          "source": "mysql"
+        }
+      },
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-07",
+    "description": "中间失败向失败分支及汇聚节点传播，另一分支和独立节点继续",
+    "workflow": {
+      "workflow_id": "workflow_E3-07",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department WHERE department_name = 'Engineering'",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT employee_age FROM employee",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "C",
+          "sql": "SELECT COUNT(*) AS employee_count FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "D",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "E",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "C"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "F",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "D",
+            "E"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "G",
+          "sql": "SELECT region, SUM(sales_amount) AS total FROM sales GROUP BY region",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "A": "SUCCESS",
+        "B": "FAILED",
+        "C": "SUCCESS",
+        "D": "BLOCKED",
+        "E": "SUCCESS",
+        "F": "BLOCKED",
+        "G": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "E",
+        "F",
+        "G"
+      ],
+      "actual_order": [
+        "A",
+        "B",
+        "C",
+        "E",
+        "G"
+      ],
+      "submitted_sql_count": 5,
+      "bindings": {
+        "C": {
+          "department_id": 1
+        }
+      },
+      "failure_reasons": {},
+      "feedback": {
+        "B": {
+          "error_type": "UNKNOWN_COLUMN",
+          "error_code": 1054,
+          "stage": "execution",
+          "source": "mysql"
+        }
+      },
+      "references": {
+        "C": "SELECT COUNT(*) AS employee_count FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering'"
+      }
+    }
+  },
+  {
+    "case_id": "E3-08",
+    "description": "独立任务语法错误，另一条依赖链继续",
+    "workflow": {
+      "workflow_id": "workflow_E3-08",
+      "tasks": [
+        {
+          "task_id": "X",
+          "sql": "SELECT name FROM employee ORDER BY id LIMIT -1",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department WHERE department_name = 'Engineering'",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT COUNT(*) AS employee_count FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            }
+          }
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "X": "FAILED",
+        "A": "SUCCESS",
+        "B": "SUCCESS"
+      },
+      "planned_order": [
+        "X",
+        "A",
+        "B"
+      ],
+      "actual_order": [
+        "X",
+        "A",
+        "B"
+      ],
+      "submitted_sql_count": 3,
+      "bindings": {
+        "B": {
+          "department_id": 1
+        }
+      },
+      "failure_reasons": {},
+      "feedback": {
+        "X": {
+          "error_type": "SYNTAX_ERROR",
+          "error_code": 1064,
+          "stage": "execution",
+          "source": "mysql"
+        }
+      },
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-09",
+    "description": "上游成功返回空集，绑定失败",
+    "workflow": {
+      "workflow_id": "workflow_E3-09",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department WHERE department_name = 'NoSuchDepartment'",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT COUNT(*) AS employee_count FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "C",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "A": "SUCCESS",
+        "B": "FAILED",
+        "C": "BLOCKED",
+        "I": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C",
+        "I"
+      ],
+      "actual_order": [
+        "A",
+        "I"
+      ],
+      "submitted_sql_count": 2,
+      "bindings": {},
+      "failure_reasons": {
+        "B": "binding_empty_result"
+      },
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-10",
+    "description": "绑定字段缺失",
+    "workflow": {
+      "workflow_id": "workflow_E3-10",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS other_id FROM department WHERE department_name = 'Engineering'",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT COUNT(*) AS employee_count FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "C",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "A": "SUCCESS",
+        "B": "FAILED",
+        "C": "BLOCKED",
+        "I": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C",
+        "I"
+      ],
+      "actual_order": [
+        "A",
+        "I"
+      ],
+      "submitted_sql_count": 2,
+      "bindings": {},
+      "failure_reasons": {
+        "B": "binding_missing_column"
+      },
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-11",
+    "description": "标量上游返回多行",
+    "workflow": {
+      "workflow_id": "workflow_E3-11",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department ORDER BY id",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT COUNT(*) AS employee_count FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "C",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "A": "SUCCESS",
+        "B": "FAILED",
+        "C": "BLOCKED",
+        "I": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C",
+        "I"
+      ],
+      "actual_order": [
+        "A",
+        "I"
+      ],
+      "submitted_sql_count": 2,
+      "bindings": {},
+      "failure_reasons": {
+        "B": "binding_multiple_rows"
+      },
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-12",
+    "description": "上游截断，当前虽仅保留一行仍拒绝传递",
+    "workflow": {
+      "workflow_id": "workflow_E3-12",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department ORDER BY id",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT COUNT(*) AS employee_count FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "C",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {
+      "A": "truncate"
+    },
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "A": "SUCCESS",
+        "B": "FAILED",
+        "C": "BLOCKED",
+        "I": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C",
+        "I"
+      ],
+      "actual_order": [
+        "A",
+        "I"
+      ],
+      "submitted_sql_count": 2,
+      "bindings": {},
+      "failure_reasons": {
+        "B": "binding_truncated_result"
+      },
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-13",
+    "description": "循环依赖，整图拒绝",
+    "workflow": {
+      "workflow_id": "workflow_E3-13",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "INVALID",
+      "states": {},
+      "planned_order": [],
+      "actual_order": [],
+      "submitted_sql_count": 0,
+      "bindings": {},
+      "failure_reasons": {
+        "$workflow": "dependency cycle"
+      },
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-14",
+    "description": "引用不存在的任务，整图拒绝",
+    "workflow": {
+      "workflow_id": "workflow_E3-14",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "missing"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "INVALID",
+      "states": {},
+      "planned_order": [],
+      "actual_order": [],
+      "submitted_sql_count": 0,
+      "bindings": {},
+      "failure_reasons": {
+        "$workflow": "unknown dependency"
+      },
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-15",
+    "description": "任务 ID 重复，整图拒绝",
+    "workflow": {
+      "workflow_id": "workflow_E3-15",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "A",
+          "sql": "SELECT id AS department_id FROM department WHERE department_name = 'Engineering'",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "INVALID",
+      "states": {},
+      "planned_order": [],
+      "actual_order": [],
+      "submitted_sql_count": 0,
+      "bindings": {},
+      "failure_reasons": {
+        "$workflow": "duplicate task ID"
+      },
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-16",
+    "description": "受限账户触发权限不足，其他节点正常执行",
+    "workflow": {
+      "workflow_id": "workflow_E3-16",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT name FROM employee",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT region, SUM(sales_amount) AS total FROM sales GROUP BY region",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {
+      "A": "permission"
+    },
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "A": "FAILED",
+        "B": "BLOCKED",
+        "I": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "I"
+      ],
+      "actual_order": [
+        "A",
+        "I"
+      ],
+      "submitted_sql_count": 2,
+      "bindings": {},
+      "failure_reasons": {},
+      "feedback": {
+        "A": {
+          "error_type": "PERMISSION_ERROR",
+          "error_code": 1142,
+          "stage": "execution",
+          "source": "mysql"
+        }
+      },
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-17",
+    "description": "上游标量为 NULL",
+    "workflow": {
+      "workflow_id": "workflow_E3-17",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT NULL AS department_id",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT COUNT(*) AS employee_count FROM employee WHERE department_id = :department_id",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {
+            "department_id": {
+              "source_task": "A",
+              "column": "department_id"
+            }
+          }
+        },
+        {
+          "task_id": "C",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "B"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "A": "SUCCESS",
+        "B": "FAILED",
+        "C": "BLOCKED",
+        "I": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "C",
+        "I"
+      ],
+      "actual_order": [
+        "A",
+        "I"
+      ],
+      "submitted_sql_count": 2,
+      "bindings": {},
+      "failure_reasons": {
+        "B": "binding_null_value"
+      },
+      "feedback": {},
+      "references": {}
+    }
+  },
+  {
+    "case_id": "E3-18",
+    "description": "本地安全拒绝属于节点失败，独立节点仍执行",
+    "workflow": {
+      "workflow_id": "workflow_E3-18",
+      "tasks": [
+        {
+          "task_id": "A",
+          "sql": "SELECT 1; SELECT 2",
+          "depends_on": [],
+          "bindings": {}
+        },
+        {
+          "task_id": "B",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [
+            "A"
+          ],
+          "bindings": {}
+        },
+        {
+          "task_id": "I",
+          "sql": "SELECT 1 AS value",
+          "depends_on": [],
+          "bindings": {}
+        }
+      ]
+    },
+    "executor_overrides": {},
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "states": {
+        "A": "FAILED",
+        "B": "BLOCKED",
+        "I": "SUCCESS"
+      },
+      "planned_order": [
+        "A",
+        "B",
+        "I"
+      ],
+      "actual_order": [
+        "A",
+        "I"
+      ],
+      "submitted_sql_count": 1,
+      "bindings": {},
+      "failure_reasons": {},
+      "feedback": {
+        "A": {
+          "error_type": "SAFETY_ERROR",
+          "error_code": null,
+          "stage": "validation",
+          "source": "validator"
+        }
+      },
+      "references": {}
+    }
+  }
+]

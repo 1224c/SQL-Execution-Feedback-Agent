@@ -49,6 +49,6 @@ PyMySQL 的无缓冲游标保留前 `MAX_ROWS` 行并多探测一行，截断时
 
 修正调用故障、不可用状态与候选信息附在触发 `REPAIR` 的尝试记录中。关闭修正时记录 `repair_disabled`，缺少可用工具时记录 `repair_unavailable`，两者均保留原始执行反馈并以终止状态返回。LLM 错误写入 `repair_error`。`repair_count` 统计向修正器发起的调用，`retry_count` 统计实际进入执行器的重试，`final_sql` 保存最后处理的 SQL。
 
-## 将来接入多条 SQL
+## 多条 SQL 执行单元
 
-工作流可复用 `SQLExecutor`、`Feedback`、`DecisionMaker` 和 `SQLRepairer`，也可将 `Orchestrator.run` 作为一个独立执行单元。外层可维护任务 ID 与 `run_id` 的对应关系，使用 `case_id` 和 `experiment_id` 关联评价记录。参数绑定可在执行器的驱动调用处单独扩展，当前接口接收完整 SQL。上游结果由外层工作流传递，当前行集带 `truncated` 标记，只有完整结果才适合作为默认输入。依赖识别、调度和全局预算由后续编排层负责。
+实验三用 `WorkflowExecutor.run` 复用 `SQLExecutor.execute` 和 `analyze`。执行器支持通过 `params` 绑定命名标量，上游结果由工作流的本轮结果存储提供。工作流和节点状态由各自的结构化结果保存，评价侧以 `run_id`、`case_id` 和 `experiment_id` 关联记录。单条的重试与修正继续由 `Orchestrator.run` 提供。[工作流架构](workflow_architecture.md)

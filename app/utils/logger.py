@@ -1,9 +1,11 @@
 import csv
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
 from app.schemas import RunResult
 from app.utils.serializer import json_text, json_value
+from app.workflow.schemas import WorkflowRunResult
 
 
 class ExperimentLogger:
@@ -22,7 +24,6 @@ class ExperimentLogger:
         return value
 
     def log_run(self, run: RunResult, context: dict) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
         trace = run.model_dump(exclude={"result"})
         if run.result is not None:
             trace["result_summary"] = {
@@ -31,16 +32,39 @@ class ExperimentLogger:
             }
         trace["recorded_at"] = datetime.now(timezone.utc).isoformat()
         trace["context"] = context
-        with (self.directory / "execution_traces.jsonl").open("a", encoding="utf-8") as file:
+        self.append_trace("execution_traces.jsonl", trace)
+
+    def log_workflow(self, run: WorkflowRunResult, context: dict) -> None:
+        trace = run.model_dump(exclude={"task_results": {"__all__": {"execution": {"rows"}}}})
+        for task_id, task in run.task_results.items():
+            if task.execution is not None:
+                trace["task_results"][task_id]["execution"]["row_count"] = task.execution.row_count
+        trace["context"] = context
+        self.append_trace("workflow_traces.jsonl", trace)
+
+    def append_trace(self, filename: str, trace: dict) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with (self.directory / filename).open("a", encoding="utf-8") as file:
             file.write(json_text(self.redact(json_value(trace))) + "\n")
 
-    def log_summary(self, rows: list[dict]) -> None:
-        if not rows:
+    def write_json(self, filename: str, value: dict) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        (self.directory / filename).write_text(
+            json_text(self.redact(json_value(value)), indent=2) + "\n", encoding="utf-8",
+        )
+
+    def log_summary(
+        self, rows: list[dict], *, filename: str = "experiment_results.csv", fields: Sequence[str] | None = None,
+    ) -> None:
+        if not rows and fields is None:
             return
         self.directory.mkdir(parents=True, exist_ok=True)
-        path = self.directory / "experiment_results.csv"
+        path = self.directory / filename
         with path.open("a", encoding="utf-8", newline="") as file:
-            writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+            writer = csv.DictWriter(file, fieldnames=fields if fields is not None else list(rows[0]))
             if file.tell() == 0:
                 writer.writeheader()
-            writer.writerows(self.redact(rows))
+            writer.writerows({
+                key: json_text(value) if isinstance(value, (dict, list)) else value
+                for key, value in row.items()
+            } for row in self.redact(json_value(rows)))

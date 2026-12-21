@@ -1,9 +1,12 @@
+from collections import Counter
 from dataclasses import dataclass
 import re
 
 import sqlglot
 from sqlglot import ErrorLevel, exp
 from sqlglot.errors import SqlglotError
+
+from app.database.parameters import parameter_markers
 
 QUERY = (exp.Select, exp.SetOperation)
 FORBIDDEN = (
@@ -29,9 +32,12 @@ AMBIGUOUS_COMMENT = re.compile(r"--(?=[^ \t\r\n\f\v])")
 class Validation:
     expression: exp.Expression | None = None
     error: str | None = None
+    markers: tuple[tuple[int, int, str], ...] = ()
 
 
-def validate_sql(sql: str, database: str | None = None) -> Validation:
+def validate_sql(
+    sql: str, database: str | None = None, *, parameter_names: set[str] | None = None,
+) -> Validation:
     if EXECUTABLE_COMMENT.search(sql):
         return Validation(error="MySQL executable comments and optimizer hints are disallowed")
     if AMBIGUOUS_COMMENT.search(sql):
@@ -46,6 +52,7 @@ def validate_sql(sql: str, database: str | None = None) -> Validation:
         return Validation(error="Exactly one SELECT query is required")
 
     statement = parsed[0]
+    placeholders = []
     for node in statement.walk():
         if isinstance(node, FORBIDDEN):
             return Validation(error=f"Disallowed SQL construct: {type(node).__name__}")
@@ -57,6 +64,10 @@ def validate_sql(sql: str, database: str | None = None) -> Validation:
                 return Validation(error="Table functions are disallowed")
             if node.catalog or (database and node.db and node.db != database):
                 return Validation(error="Cross-database queries are disallowed")
+        if isinstance(node, exp.Placeholder):
+            if parameter_names is None or not node.name or not scalar_position(node):
+                return Validation(error="Named parameters are only allowed in scalar value positions")
+            placeholders.append(node.name)
         if isinstance(node, exp.Func):
             if isinstance(node, (exp.And, exp.Or, exp.Exists, exp.Case)):
                 continue
@@ -69,4 +80,29 @@ def validate_sql(sql: str, database: str | None = None) -> Validation:
         for side in (operation.this, operation.expression)
     ):
         return Validation(error="Set operations must combine SELECT queries")
-    return Validation(expression=statement)
+    if parameter_names is None:
+        return Validation(expression=statement)
+    try:
+        markers = parameter_markers(sql)
+    except (SqlglotError, RecursionError):
+        return Validation(error="Unable to locate SQL placeholders")
+    if Counter(placeholders) != Counter(name for _, _, name in markers) or set(placeholders) != parameter_names:
+        return Validation(error="Named placeholders must exactly match the supplied parameters")
+    return Validation(expression=statement, markers=tuple(markers))
+
+
+def scalar_position(node: exp.Placeholder) -> bool:
+    # 只接受已知的值表达式槽位。标识符、别名、分区名和类型由模板本身指定。
+    if node.find_ancestor(
+        exp.Column, exp.Table, exp.Dot, exp.Identifier, exp.TableAlias, exp.DataType, exp.Group, exp.Order,
+    ):
+        return False
+    parent = node.parent
+    if isinstance(parent, exp.Join):
+        return node.arg_key == "on"
+    if isinstance(parent, exp.Select):
+        return node.arg_key == "expressions"
+    return isinstance(parent, (
+        exp.Alias, exp.Binary, exp.Func, exp.Paren, exp.Neg, exp.Not, exp.Between, exp.In,
+        exp.Where, exp.Having,
+    )) and node.arg_key in {"this", "expression", "expressions", "low", "high", "true", "false", "default"}

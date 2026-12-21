@@ -16,6 +16,9 @@ from app.evaluation.benchmark_runner import BenchmarkRunner, load_cases
 from app.schemas import Strategy
 from app.utils.logger import ExperimentLogger
 from app.utils.serializer import json_text, json_value
+from app.workflow.input import load_workflow
+from app.workflow.schemas import WorkflowStatus
+from app.workflow.workflow_executor import WorkflowExecutor
 
 
 def nonnegative(value: str) -> int:
@@ -55,6 +58,9 @@ def parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--case-id", action="append", help="选择指定案例，此选项可重复")
     benchmark.add_argument("--strategies", type=parse_strategies, default=list(Strategy))
     benchmark.add_argument("--repetitions", type=positive, default=1)
+    workflow = subcommands.add_parser("workflow-run", help="按依赖顺序执行一个 SQL 工作流")
+    workflow.add_argument("--file", type=Path, default=Path("data/workflow_benchmark.json"))
+    workflow.add_argument("--workflow-id", help="文件包含多个工作流时指定一个 ID")
     for experiment in (run, benchmark):
         experiment.add_argument("--max-repairs", type=nonnegative)
         experiment.add_argument("--no-repair", action="store_true", help="保留修正决策，但关闭修正调用")
@@ -76,6 +82,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         config = settings.run
+        if args.command == "workflow-run":
+            workflow = load_workflow(args.file, args.workflow_id)
+            executor = WorkflowExecutor(SQLExecutor(settings.db, config.max_rows), config)
+            result = executor.run(workflow)
+            workflow_logger = ExperimentLogger(settings.log_dir / "workflow_runs" / result.run_id, tuple(logger.secrets))
+            workflow_logger.log_workflow(result, {"repair_enabled": False, "retry_enabled": False})
+            output = {**result.model_dump(), "trace_path": str(workflow_logger.directory / "workflow_traces.jsonl")}
+            print(json_text(logger.redact(json_value(output)), indent=2))
+            return 0 if result.final_status == WorkflowStatus.SUCCESS else 1
+
         overrides = {}
         if args.max_repairs is not None:
             overrides["max_repairs"] = args.max_repairs

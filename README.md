@@ -1,8 +1,8 @@
 # SQL-Execution-Feedback-Agent
 
-本项目是《基于执行反馈的多条 SQL 任务编排研究》的单条 SQL 基础实验系统。输入是外部已生成的 MySQL 查询，研究重点是执行、反馈表示与分类，以及基于反馈的规则决策。SQL 修正是可选的辅助操作，任务描述只在修正阶段使用。
+本项目用于《基于执行反馈的多条 SQL 任务编排研究》。实验一和二提供单条 SQL 执行、反馈分类和规则决策。实验三在这些能力上增加静态 DAG、顺序执行、标量结果传递和依赖失败传播。输入是外部已生成的 MySQL 查询，工作流依赖由实验设计者指定。
 
-当前执行单元处理一条只读查询。任务依赖分析、调度和动态编排属于下一阶段。查询是否执行成功由数据库反馈给出，查询结果是否正确由 Benchmark 使用独立的参考结果评价。
+查询是否执行成功由数据库反馈给出，查询结果是否正确由 Benchmark 使用独立的参考结果评价。SQL 修正是单条闭环的可选辅助操作。实验三每个节点最多调用一次执行器，依赖和 SQL 在工作流运行期间固定。
 
 ## 安装与配置
 
@@ -101,6 +101,25 @@ uv run python -m app.evaluation.decision_experiment --repetitions 3
 
 先看 recovered 与 disconnected。首次都访问未监听端口，前者重试改回有效端口，后者仍使用故障端口。再比较 timeout_default、timeout_short 和 timeout_retry，服务端超时均为 50 ms。默认终止，允许重试但剩余时间不足 5 秒也终止，预算充足则仅重试一次。未知类别用真实 MySQL 1242 触发。修正请求由本地 Mock 返回固定提案并在 MySQL 重执行，测试目标是规则决策与动作落实，模型质量和语义正确性另行评价。
 
+### 实验三 · 多条 SQL 任务依赖与状态管理
+
+使用当前 `.env` 的只读数据库运行一个工作流。输出包含工作流最终状态、节点状态、绑定参数、计划及实际顺序。工作流全部成功时退出码为 0，部分失败、失败或非法时为 1，配置或读取错误为 2。轨迹存入 `logs/workflow_runs/<运行ID>/workflow_traces.jsonl`，目录前缀可用 `LOG_DIR` 配置。
+
+```powershell
+uv run python -m app.cli workflow-run --file data/workflow_benchmark.json --workflow-id workflow_001
+```
+
+在独立临时 MySQL 上运行科研 Benchmark。完整实验共有 18 个案例，也可以用 `--case-id` 指定案例。命令不需要安装 `repair` 可选依赖。
+
+```powershell
+uv run python -m app.evaluation.workflow_experiment --repetitions 3
+uv run python -m app.evaluation.workflow_experiment --case-id E3-07 --repetitions 3
+```
+
+实验输出存入 `logs/experiment_3/<实验ID>/`。先读 `experiment_summary.json`，再按 `run_id` 查 `experiment_results.csv`、`task_results.csv` 与 `workflow_traces.jsonl`。`experiment_metadata.json` 保存环境、案例与初始化脚本哈希。
+
+示例的上游从 MySQL 查询工程部门 ID，下游的人数和平均工资查询用 `:department_id` 接收该值。前置节点失败时，依赖分支进入 `BLOCKED`，无关节点继续。拓扑顺序和绑定规则见[工作流架构](docs/workflow_architecture.md)，完整场景和指标见[实验三协议](docs/experiment_3_protocol.md)。
+
 ### 单条查询和策略对照
 
 先运行一条有效查询。CLI 返回读取的行、完成状态和执行轨迹。
@@ -150,6 +169,7 @@ app/
 ├── cli.py, config.py, schemas.py
 ├── database/   连接、Schema、校验、单次执行
 ├── agent/      反馈分类、规则决策、单条控制器、可选修正
+├── workflow/   依赖图、节点状态、参数解析和顺序执行
 ├── evaluation/ 实验入口、共用环境、基准与指标
 └── utils/      超时、序列化与日志
 data/           演示库和基准案例

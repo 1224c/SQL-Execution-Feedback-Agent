@@ -1,11 +1,13 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from math import ceil
 from time import monotonic
+from typing import Any
 
 from pymysql.cursors import SSCursor
 
 from app.config import DatabaseConfig
 from app.database.connection import describe_error, make_engine
+from app.database.parameters import driver_query, is_bindable_scalar
 from app.database.sql_validator import validate_sql
 from app.schemas import ErrorType, ExecutionResult, FeedbackStage
 from app.utils.deadline import run_bounded
@@ -19,15 +21,20 @@ class SQLExecutor:
         self.config = config
         self.max_rows = max_rows
 
-    def execute(self, sql: str, timeout: float) -> ExecutionResult:
+    def execute(self, sql: str, timeout: float, *, params: Mapping[str, Any] | None = None) -> ExecutionResult:
         started = monotonic()
-        validation = validate_sql(sql, self.config.name)
-        if validation.error:
+        parameters = dict(params or {})
+        validation = validate_sql(sql, self.config.name, parameter_names=set(parameters) if parameters else None)
+        error = validation.error
+        if not error and any(not is_bindable_scalar(value) for value in parameters.values()):
+            error = "Parameters must be finite, non-null scalar values"
+        if error:
             return ExecutionResult(
-                success=False, stage="validation", source="validator", error_message=validation.error,
+                success=False, stage="validation", source="validator", error_message=error,
                 error_type=ErrorType.SAFETY_ERROR, execution_time_ms=(monotonic() - started) * 1000,
             )
 
+        query, values = (driver_query(sql, validation.markers, parameters) if parameters else (sql, None))
         deadline = started + timeout
         # 每次调用独立跟踪阶段，客户端等待超时也能保留最后到达的位置。
         stage: FeedbackStage = "connection"
@@ -37,7 +44,7 @@ class SQLExecutor:
             stage = value
 
         try:
-            result = run_bounded(lambda: self._execute(sql, deadline, enter), deadline - monotonic())
+            result = run_bounded(lambda: self._execute(query, values, deadline, enter), deadline - monotonic())
         except TimeoutError:
             result = ExecutionResult(
                 success=False, stage=stage, source="client", error_type=ErrorType.TIMEOUT,
@@ -53,7 +60,9 @@ class SQLExecutor:
                                      error_code=issue.code, error_message=issue.message)
         return result.model_copy(update={"execution_time_ms": (monotonic() - started) * 1000})
 
-    def _execute(self, sql: str, deadline: float, enter: Callable[[FeedbackStage], None]) -> ExecutionResult:
+    def _execute(
+        self, sql: str, values: tuple[Any, ...] | None, deadline: float, enter: Callable[[FeedbackStage], None],
+    ) -> ExecutionResult:
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError
@@ -92,7 +101,7 @@ class SQLExecutor:
             complete = False
             try:
                 enter("execution")
-                cursor.execute(sql)
+                cursor.execute(sql, values)
                 columns = [column[0] for column in cursor.description]
                 rows = cursor.fetchmany(self.max_rows + 1)
                 complete = len(rows) <= self.max_rows
