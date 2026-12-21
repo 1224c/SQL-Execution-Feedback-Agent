@@ -1,0 +1,44 @@
+[
+  {
+    "case_id": "case_001",
+    "task_description": "查询年龄大于 25 岁的员工姓名和年龄。",
+    "initial_sql": "SELECT name, age FROM employee WHERE age > 25",
+    "reference_sql": "SELECT name, age FROM employee WHERE age > 25",
+    "error_category": "SUCCESS"
+  },
+  {
+    "case_id": "case_002",
+    "task_description": "查询年龄大于 25 岁的员工姓名和年龄。",
+    "initial_sql": "SELECT name, employee_age FROM employee WHERE age > 25",
+    "reference_sql": "SELECT name, age FROM employee WHERE age > 25",
+    "error_category": "UNKNOWN_COLUMN"
+  },
+  {
+    "case_id": "case_003",
+    "task_description": "查询 2025 年各地区销售额总计，按地区升序。",
+    "initial_sql": "SELECT region, SUM(sales_amount) AS total FROM sale WHERE sale_year = 2025 GROUP BY region ORDER BY region",
+    "reference_sql": "SELECT region, SUM(sales_amount) AS total FROM sales WHERE sale_year = 2025 GROUP BY region ORDER BY region",
+    "error_category": "UNKNOWN_TABLE"
+  },
+  {
+    "case_id": "case_004",
+    "task_description": "按员工 ID 升序列出所有员工的姓名。",
+    "initial_sql": "SELECT name FROM employee ORDER BY id LIMIT -1",
+    "reference_sql": "SELECT name FROM employee ORDER BY id",
+    "error_category": "SYNTAX_ERROR"
+  },
+  {
+    "case_id": "case_005",
+    "task_description": "查询年龄大于 200 岁的员工姓名和年龄。",
+    "initial_sql": "SELECT name, age FROM employee WHERE age > 200",
+    "reference_sql": "SELECT name, age FROM employee WHERE age > 200",
+    "error_category": "EMPTY_RESULT"
+  },
+  {
+    "case_id": "case_006",
+    "task_description": "查询年龄大于 25 岁的员工姓名和年龄。",
+    "initial_sql": "SELECT name, age FROM employee WHERE age < 25",
+    "reference_sql": "SELECT name, age FROM employee WHERE age > 25",
+    "error_category": "SEMANTIC_MISMATCH"
+  }
+]

@@ -1,0 +1,24 @@
+[project]
+name = "sql-execution-feedback-agent"
+version = "0.1.0"
+description = "Single-statement MySQL execution feedback experiments"
+requires-python = ">=3.11"
+dependencies = [
+    "sqlalchemy>=2.0,<2.1",
+    "pymysql[rsa]>=1.1,<2",
+    "openai>=1.70,<3",
+    "sqlglot>=28.10,<29",
+    "pydantic>=2.10,<3",
+    "python-dotenv>=1.0,<2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3,<10"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["mysql: requires an initialized MySQL demo database"]
+

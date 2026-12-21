@@ -1,0 +1,123 @@
+import argparse
+import hashlib
+import sys
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from app.agent.llm_client import OpenAIClient
+from app.agent.orchestrator import Orchestrator
+from app.agent.sql_repairer import SQLRepairer
+from app.config import RunConfig, Settings
+from app.database.connection import check_database, describe_error
+from app.database.schema_reader import SchemaReader
+from app.database.sql_executor import SQLExecutor
+from app.evaluation.benchmark_runner import BenchmarkRunner, load_cases
+from app.schemas import Strategy
+from app.utils.logger import ExperimentLogger
+from app.utils.serializer import json_text, json_value
+
+
+def nonnegative(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("expected a nonnegative integer")
+    return number
+
+
+def positive(value: str) -> int:
+    number = nonnegative(value)
+    if number == 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
+
+
+def parse_strategies(value: str) -> list[Strategy]:
+    try:
+        strategies = [Strategy(item.strip()) for item in value.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("choose direct, feedback_repair, or both separated by a comma") from None
+    if len(set(strategies)) != len(strategies):
+        raise argparse.ArgumentTypeError("strategies must be unique")
+    return strategies
+
+
+def parser() -> argparse.ArgumentParser:
+    command = argparse.ArgumentParser(description="执行外部已生成的单条 MySQL 查询并记录反馈")
+    subcommands = command.add_subparsers(dest="command", required=True)
+    subcommands.add_parser("check-db", help="检查 MySQL 连接")
+    run = subcommands.add_parser("run", help="执行单条已有 SQL")
+    run.add_argument("--sql", required=True)
+    run.add_argument("--task-description")
+    run.add_argument("--strategy", type=Strategy, choices=list(Strategy), default=Strategy.FEEDBACK_REPAIR)
+    run.add_argument("--max-repairs", type=nonnegative)
+    benchmark = subcommands.add_parser("benchmark", help="运行基准实验")
+    benchmark.add_argument("--file", type=Path, default=Path("data/benchmark.json"))
+    benchmark.add_argument("--case-id", action="append", help="选择指定案例，此选项可重复")
+    benchmark.add_argument("--strategies", type=parse_strategies, default=list(Strategy))
+    benchmark.add_argument("--max-repairs", type=nonnegative)
+    benchmark.add_argument("--repetitions", type=positive, default=1)
+    return command
+
+
+def main(argv: list[str] | None = None) -> int:
+    command = parser()
+    args = command.parse_args(argv)
+    output_filter = ExperimentLogger(Path("."))
+    try:
+        settings = Settings.load()
+        logger = ExperimentLogger(
+            settings.log_dir, (settings.db.password.get_secret_value(), settings.llm.api_key.get_secret_value()),
+        )
+        output_filter = logger
+        if args.command == "check-db":
+            print(json_text({"connected": True, "mysql_version": check_database(settings.db)}))
+            return 0
+
+        config = settings.run
+        if args.max_repairs is not None:
+            config = RunConfig.model_validate({**config.model_dump(), "max_repairs": args.max_repairs})
+        executor = SQLExecutor(settings.db, config.max_rows)
+        agent = Orchestrator(
+            executor.execute, config, database_name=settings.db.name,
+            read_schema=SchemaReader(settings.db).read,
+            repairer=SQLRepairer(OpenAIClient(settings.llm), settings.llm.timeout),
+        )
+        context = {
+            "database": settings.db.name, "db_connect_timeout": settings.db.connect_timeout,
+            "llm_model": settings.llm.model or None, "llm_temperature": settings.llm.temperature,
+            "llm_timeout": settings.llm.timeout, "run_config": config.model_dump(),
+        }
+        if args.command == "run":
+            if not args.sql.strip():
+                command.error("--sql must contain a query")
+            run = agent.run(args.sql, args.task_description, args.strategy)
+            logger.log_run(run, context)
+            output = run.model_dump()
+            if run.result is not None:
+                output["result"]["row_count"] = run.result.row_count
+            print(json_text(logger.redact(json_value(output)), indent=2))
+            return 0 if run.final_status == "success" else 1
+
+        cases = load_cases(args.file)
+        if args.case_id:
+            requested = set(args.case_id)
+            unknown = requested - {case.case_id for case in cases}
+            if unknown:
+                command.error(f"unknown case IDs: {', '.join(sorted(unknown))}")
+            cases = [case for case in cases if case.case_id in requested]
+        context["benchmark_sha256"] = hashlib.sha256(args.file.read_bytes()).hexdigest()
+        runner = BenchmarkRunner(agent, executor.execute, logger, context)
+        print(json_text(runner.run(cases, args.strategies, args.repetitions), indent=2))
+        return 0
+    except ValidationError as exc:
+        locations = ["/".join(map(str, error["loc"])) or "(root)" for error in exc.errors(include_input=False)]
+        print(f"配置或案例校验失败：{', '.join(locations)}", file=sys.stderr)
+    except Exception as exc:
+        issue = describe_error(exc)
+        print(json_text(output_filter.redact({"error_code": issue.code, "error": issue.message})), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

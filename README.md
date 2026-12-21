@@ -1,0 +1,181 @@
+# SQL-Execution-Feedback-Agent
+
+本项目服务于《基于执行反馈的多条 SQL 任务编排研究》的单条 SQL 实验阶段。输入是外部已经生成的 MySQL 查询，系统根据数据库执行反馈决定接受结果、修正 SQL、重试或终止。可选的任务描述只在修正阶段帮助保留查询意图。
+
+当前研究范围是一条只读查询及其修正过程，不包含初始 SQL 生成、任务拆解、依赖建模和调度。查询成功只说明数据库完成了执行。Benchmark 使用独立的参考结果评价查询语义。
+
+## 安装与配置
+
+需要 Python 3.11+ 和 MySQL 8.0+。以下命令在项目根目录运行，示例使用 Windows PowerShell。
+
+```powershell
+uv sync
+Copy-Item .env.example .env
+```
+
+没有 uv 时可使用标准虚拟环境。以下直接调用虚拟环境中的 Python，无需修改 PowerShell 脚本执行策略。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install . --group dev
+```
+
+使用 venv 时，将后续命令开头的 `uv run python` 改为 `.\.venv\Scripts\python.exe`。已经设置的环境变量优先于 `.env`。请勿提交包含凭据的 `.env`。
+
+### 初始化 MySQL 演示库
+
+使用有建库权限的管理员账户打开 MySQL 客户端。
+
+```powershell
+mysql --host=127.0.0.1 --port=3306 --user=root --password --default-character-set=utf8mb4
+```
+
+从项目根目录打开客户端后执行下面的命令。脚本用于新演示库，运行一次即可。替换示例口令，并按实际客户端地址调整账户 Host。
+
+```sql
+SOURCE data/init_demo.sql
+CREATE USER 'sql_agent_reader'@'127.0.0.1' IDENTIFIED BY '替换为实际强密码';
+GRANT SELECT ON sql_agent_db.* TO 'sql_agent_reader'@'127.0.0.1';
+```
+
+在 `.env` 填写以下连接信息。Agent 应使用**只有目标实验库 SELECT 权限**的账户。SQL 解析和只读事务只是防御层，不能代替 MySQL 权限隔离。请使用独立实验库。
+
+```dotenv
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_USER=sql_agent_reader
+DB_PASSWORD='替换为实际强密码'
+DB_NAME=sql_agent_db
+DB_CHARSET=utf8mb4
+```
+
+```powershell
+uv run python -m app.cli check-db
+```
+
+### 配置模型
+
+`direct` 无需模型配置。仅在反馈策略决定修正时，客户端才调用 OpenAI 兼容的 Chat Completions 接口。按所用服务商填写 `.env`。
+
+```dotenv
+LLM_API_KEY=
+LLM_BASE_URL=
+LLM_MODEL=
+LLM_TEMPERATURE=0
+LLM_TIMEOUT=60
+```
+
+兼容服务填写服务商提供的 API Base URL 和模型 ID。使用 OpenAI 官方接口时可留空 `LLM_BASE_URL`，由 SDK 采用其默认地址。该接口只接收 SQL、任务描述、字段结构和错误反馈等修正上下文。使用非本地服务时，选择适合发送到该服务的实验 SQL 和任务描述。
+
+## 执行与实验
+
+### 实验一 · SQL 执行与反馈获取
+
+在项目根目录运行以下命令。需要 PATH 中有 MySQL 8 的 `mysqld`。脚本在本机随机端口启动临时实例，加载项目自带的演示数据，结束后关闭实例并清理临时目录。无需配置 .env 或模型。
+
+```powershell
+uv run python -m app.evaluation.feedback_experiment --repetitions 3
+```
+
+每轮包含九个目标场景和一条本地拒绝对照。按终端给出的目录打开 `logs/experiment_1/<实验ID>/experiment_results.csv`，再用 run_id 对照同目录的 JSONL。PASS 表示实际反馈符合预期，故意触发错误也可通过。检查阶段、来源与错误码，尤其比较 syntax（MySQL 1064）、validation（校验器拒绝，未提交）、connection（驱动 2003，未提交）。timeout 将服务端上限设为 50 ms，客户端等待上限为 5 秒，只接受真实 3024。permission 使用仅可读取 department 的临时账户查询 employee。仅 semantic 独立比较参考查询，预期 correct 为 False，其余留空。
+
+### 实验二 · 执行反馈驱动的行动决策
+
+沿用实验一的临时 MySQL 环境，运行以下命令。
+
+```powershell
+uv run python -m app.evaluation.decision_experiment --repetitions 3
+```
+
+每轮 14 组。打开终端显示的 `logs/experiment_2/<实验ID>/experiment_results.csv`，按行比较预设行动 expected、实际行动 actual、反馈 feedback 和决策原因 reasons。用 run_id 在同目录 JSONL 中查看 SQL、错误来源和每一步行动。PASS 要求反馈、来源、行动序列、修正和重试次数、最终状态均符合预设。按通过任务数除以总任务数计算符合率，终止也可能符合预期。
+
+先看 recovered 与 disconnected。首次都访问未监听端口，前者重试改回有效端口，后者仍使用故障端口。再比较 timeout_default、timeout_short 和 timeout_retry，服务端超时均为 50 ms。默认终止，允许重试但剩余时间不足 5 秒也终止，预算充足则仅重试一次。未知类别用真实 MySQL 1242 触发。修正请求由本地 Mock 返回固定提案并在 MySQL 重执行，测试目标是规则决策与动作落实，模型质量和语义正确性另行评价。
+
+### 单条查询和策略对照
+
+先运行一条有效查询。CLI 返回读取的行、完成状态和执行轨迹。
+
+```powershell
+uv run python -m app.cli run --sql "SELECT name, age FROM employee WHERE age > 25" --strategy direct
+```
+
+在模型配置完成后，使用一个缺失字段的查询触发真实反馈修正。
+
+```powershell
+uv run python -m app.cli run --sql "SELECT name, employee_age FROM employee WHERE age > 25" --task-description "查询年龄大于 25 岁的员工姓名和年龄" --strategy feedback_repair
+```
+
+运行六个案例的完整对照实验。
+
+```powershell
+uv run python -m app.cli benchmark --file data/benchmark.json --strategies direct,feedback_repair
+```
+
+可以重复传入 `--case-id` 选择多个案例，并调节重复次数与修正预算。
+
+```powershell
+uv run python -m app.cli benchmark --case-id case_002 --case-id case_003 --strategies direct,feedback_repair --max-repairs 2 --repetitions 3
+uv run python -m app.cli benchmark --strategies direct
+```
+
+| 配置 | 默认值 | 含义 |
+| --- | --- | --- |
+| `MAX_REPAIRS` | 3 | 每个任务允许的模型修正调用次数 |
+| `MAX_RETRIES` | 1 | 每个任务允许的暂时性错误重试次数 |
+| `MAX_TIMEOUT_RETRIES` | 0 | MySQL 3024 超时重试子限额，同时受 MAX_RETRIES 限制，且剩余预算需覆盖一次 SQL_TIMEOUT |
+| `SQL_TIMEOUT` | 5 秒 | 每次数据库执行的墙钟等待上限，服务端另设 SELECT 超时 |
+| `TASK_TIMEOUT` | 90 秒 | 整体任务等待预算，含执行、Schema 和模型调用 |
+| `LLM_TIMEOUT` | 60 秒 | 模型单次调用上限，进一步限制于剩余任务时间 |
+| `MAX_ROWS` | 1000 | 最多保留的结果行数，另外探测一行判断是否截断 |
+| `MIN_REPAIR_CONFIDENCE` | 0.6 | 接受修正提案所需的最低模型自报置信度 |
+| `LOG_DIR` | `logs` | 执行轨迹和实验统计输出目录 |
+
+`run` 查询成功退出码为 0，任务终止为 1。CLI 配置或运行异常为 2。Benchmark 完成后返回 0，各案例的终止结果进入统计。
+
+## 模块与调用关系
+
+| 目录 | 职责 |
+| --- | --- |
+| `app/config.py`、`app/schemas.py` | 环境配置，查询、反馈、修正提案和实验记录结构 |
+| `app/cli.py` | 组装数据库、Agent 和实验模块，输出 JSON |
+| `app/database/` | 管理连接，读取列和主键元数据，校验和流式执行 SQL |
+| `app/agent/` | 分类反馈，执行决策，组织 Schema 与执行错误来请求修正，维护预算和轨迹 |
+| `app/evaluation/` | 配对运行两种策略，独立执行参考 SQL，比较结果并计算指标 |
+| `app/utils/` | I/O 等待预算、序列化和日志 |
+| `data/`、`tests/`、`docs/` | 演示数据、测试和实验协议 |
+
+CLI 把初始 SQL 交给控制器。控制器和执行器先检查单条只读查询，再将原文提交 MySQL。反馈分类优先使用 MySQL 错误代码并保留错误消息。Direct 在一次执行后结束。Feedback Repair 对明确可修复的错误读取 Schema 并请求结构化提案，对暂时性网络或资源错误可有限重试。提案需通过 JSON 校验、置信度阈值、重复检查和 SQL 安全校验。成功和空结果都会接受。Benchmark 另外执行参考 SQL 来评价最终结果。
+
+### 输出与指标
+
+- `logs/execution_traces.jsonl` 每行记录一个任务及其动作、错误、修正理由、耗时和已知 Token 用量。查询结果只记录摘要，CLI 单条执行会显示保留的行。SQL、任务描述及错误仍可能含业务信息，应限制日志访问。
+- `logs/experiment_results.csv` 按实验 ID 和策略追加汇总，每次实验可通过同一 ID 与轨迹关联。
+- 执行成功率衡量查询能否完成，结果正确率衡量可评价任务是否匹配参考答案。修正成功率按成功修正数除以模型修正尝试数计算。其余列记录平均重试、平均修正、平均整体耗时、平均可计量 Token 用量和终止率。空白指标表示分母为零。详见[实验协议](docs/experiment_protocol.md)。
+
+## 测试
+
+```powershell
+uv run python -m pytest -m 'not mysql'
+$env:RUN_MYSQL_TESTS = '1'
+uv run python -m pytest -m mysql
+Remove-Item Env:RUN_MYSQL_TESTS
+```
+
+MySQL 集成测试使用同一演示库及只读账户，覆盖连接、Schema、真实错误代码、截断和 Mock LLM 驱动的真实 SQL 重执行。测试不调用外部模型。配置模型后，可用前面的缺失字段命令验证真实 API。
+
+本次交付已在独立 MySQL 8.0.31 实例上通过完整测试。修正链路使用 Mock LLM，通过填写 `.env` 的模型配置可验证实际模型服务。
+
+## 常见问题
+
+| 反馈 | 检查方式 |
+| --- | --- |
+| 连接失败或超时 | 先运行 `check-db`。核对服务状态、端口、主机和超时配置。 |
+| 1044、1045 或 1142 | 核对密码、账户 Host 和对演示库的 SELECT 授权。 |
+| 1054 或 1146 | 核对字段、表名和数据库名。使用 `feedback_repair` 可观察模型修正过程。 |
+| `SAFETY_ERROR` | 检查是否为单条可解析的 SELECT。校验禁止跨库、加锁、文件写入、会话变量、提示和未允许的函数。若服务器启用 `ANSI_QUOTES` 或 `NO_BACKSLASH_ESCAPES`，当前实现会拒绝执行。 |
+| 1193 或 3024 | 1193 表示服务端不支持所需会话变量，执行会停止。3024 为 MySQL SELECT 超时，默认终止。 |
+| `invalid_llm_response` 或 HTTP 401/404 | 核对服务地址、模型 ID 和凭据。模型须返回符合约定的 JSON 对象。 |
+| 正确率低于执行成功率 | 查看轨迹的 `evaluation_reason`；查询可以执行成功但返回不同数据。 |
+
+架构、接口和后续复用点见[架构说明](docs/architecture.md)。
