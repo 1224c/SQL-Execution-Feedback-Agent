@@ -50,13 +50,14 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--sql", required=True)
     run.add_argument("--task-description")
     run.add_argument("--strategy", type=Strategy, choices=list(Strategy), default=Strategy.FEEDBACK_REPAIR)
-    run.add_argument("--max-repairs", type=nonnegative)
     benchmark = subcommands.add_parser("benchmark", help="运行基准实验")
     benchmark.add_argument("--file", type=Path, default=Path("data/benchmark.json"))
     benchmark.add_argument("--case-id", action="append", help="选择指定案例，此选项可重复")
     benchmark.add_argument("--strategies", type=parse_strategies, default=list(Strategy))
-    benchmark.add_argument("--max-repairs", type=nonnegative)
     benchmark.add_argument("--repetitions", type=positive, default=1)
+    for experiment in (run, benchmark):
+        experiment.add_argument("--max-repairs", type=nonnegative)
+        experiment.add_argument("--no-repair", action="store_true", help="保留修正决策，但关闭修正调用")
     return command
 
 
@@ -75,18 +76,29 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         config = settings.run
+        overrides = {}
         if args.max_repairs is not None:
-            config = RunConfig.model_validate({**config.model_dump(), "max_repairs": args.max_repairs})
+            overrides["max_repairs"] = args.max_repairs
+        if args.no_repair:
+            overrides["repair_enabled"] = False
+        if overrides:
+            config = RunConfig.model_validate({**config.model_dump(), **overrides})
+        strategies = [args.strategy] if args.command == "run" else args.strategies
+        repairer = None
+        if config.repair_enabled and config.max_repairs and Strategy.FEEDBACK_REPAIR in strategies:
+            client = OpenAIClient(settings.llm)
+            if client.available:
+                repairer = SQLRepairer(client, settings.llm.timeout)
         executor = SQLExecutor(settings.db, config.max_rows)
         agent = Orchestrator(
             executor.execute, config, database_name=settings.db.name,
-            read_schema=SchemaReader(settings.db).read,
-            repairer=SQLRepairer(OpenAIClient(settings.llm), settings.llm.timeout),
+            read_schema=SchemaReader(settings.db).read if repairer else None, repairer=repairer,
         )
         context = {
             "database": settings.db.name, "db_connect_timeout": settings.db.connect_timeout,
             "llm_model": settings.llm.model or None, "llm_temperature": settings.llm.temperature,
             "llm_timeout": settings.llm.timeout, "run_config": config.model_dump(),
+            "repair_backend": "openai_compatible" if repairer else None,
         }
         if args.command == "run":
             if not args.sql.strip():

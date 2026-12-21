@@ -24,6 +24,7 @@ class LLMConfig(BaseModel):
 
 
 class RunConfig(BaseModel):
+    repair_enabled: bool = True
     max_repairs: int = Field(default=3, ge=0)
     max_retries: int = Field(default=1, ge=0)
     max_timeout_retries: int = Field(default=0, ge=0)

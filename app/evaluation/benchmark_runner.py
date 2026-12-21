@@ -8,7 +8,7 @@ from app.agent.orchestrator import Orchestrator
 from app.database.sql_validator import validate_sql
 from app.evaluation.metrics import summarize
 from app.evaluation.result_comparator import ResultComparator
-from app.schemas import BenchmarkCase, ExecutionResult, RunResult, Strategy
+from app.schemas import BenchmarkCase, ErrorType, ExecutionResult, RunResult, Strategy
 from app.utils.logger import ExperimentLogger
 
 
@@ -46,8 +46,15 @@ class BenchmarkRunner:
                     self.orchestrator.run(case.initial_sql, case.task_description, strategy) for strategy in order
                 ]
                 validation = validate_sql(case.reference_sql, self.orchestrator.database_name)
-                reference = self.execute_reference(case.reference_sql, self.orchestrator.config.sql_timeout)
-                ordered = bool(validation.expression is not None and validation.expression.args.get("order"))
+                if validation.expression is None:
+                    ordered = False
+                    reference = ExecutionResult(
+                        success=False, stage="validation", source="validator",
+                        error_type=ErrorType.SAFETY_ERROR, error_message=validation.error,
+                    )
+                else:
+                    ordered = bool(validation.expression.args.get("order"))
+                    reference = self.execute_reference(case.reference_sql, self.orchestrator.config.sql_timeout)
                 for result in batch:
                     result.experiment_id = experiment_id
                     result.case_id = case.case_id

@@ -1,7 +1,5 @@
 """实验二：用真实反馈核对规则决策和实际行动序列。"""
-import argparse
 import json
-import socket
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -13,7 +11,7 @@ from app.config import DatabaseConfig, RunConfig
 from app.database.connection import check_database
 from app.database.schema_reader import SchemaReader
 from app.database.sql_executor import SQLExecutor
-from app.evaluation.feedback_experiment import Scenario, isolated_mysql, scenarios
+from app.evaluation.experiment_setup import Scenario, experiment_executors, matches_feedback, run_cli, scenarios
 from app.schemas import Action, Strategy
 from app.utils.logger import ExperimentLogger
 
@@ -97,9 +95,7 @@ def run_trial(trial: Trial, regular: SQLExecutor, special: dict[str, SQLExecutor
         if i and item.action == Action.ACCEPT:
             expected = Scenario("success", item.sql, "SUCCESS")
         passed &= (
-            feedback.error_type == expected.expected and feedback.error_code == expected.code
-            and feedback.stage == expected.stage and feedback.source == expected.source
-            and item.submitted == (expected.stage == "execution")
+            matches_feedback(item, expected)
             and (i > 0 or feedback.row_count == case.rows)
             and (item.action != Action.REPAIR or item.repair_proposal is not None)
         )
@@ -114,17 +110,10 @@ def run_experiment(db: DatabaseConfig, repetitions: int) -> bool:
     logger = ExperimentLogger(Path("logs/experiment_2") / experiment_id, (db.password.get_secret_value(),))
     print(f"MySQL {version}   {logger.directory}", flush=True)
     rows = []
-    with socket.socket() as offline:
-        offline.bind(("127.0.0.1", 0))
-        limit = RunConfig().max_rows
-        regular = SQLExecutor(db, limit)
-        special = {
-            "timeout": SQLExecutor(db, limit, server_timeout_ms=50),
-            "connection": SQLExecutor(db.model_copy(update={"port": offline.getsockname()[1]}), limit),
-            "permission": SQLExecutor(db.model_copy(update={"user": "limited"}), limit),
-        }
+    cases = tuple(trials())
+    with experiment_executors(db, RunConfig().max_rows) as (regular, special):
         for repetition in range(1, repetitions + 1):
-            for trial in trials():
+            for trial in cases:
                 run, passed = run_trial(trial, regular, special)
                 run.case_id, run.experiment_id, run.repetition = trial.name, experiment_id, repetition
                 expected = " -> ".join(trial.actions)
@@ -148,11 +137,4 @@ def run_experiment(db: DatabaseConfig, repetitions: int) -> bool:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repetitions", type=int, default=1)
-    args = parser.parse_args()
-    if args.repetitions < 1:
-        parser.error("--repetitions must be positive")
-    with isolated_mysql() as database:
-        success = run_experiment(database, args.repetitions)
-    raise SystemExit(0 if success else 1)
+    raise SystemExit(run_cli(__doc__, run_experiment))

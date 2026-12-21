@@ -28,10 +28,9 @@ MESSAGE_GROUPS = {
 
 def analyze(result: ExecutionResult) -> Feedback:
     message = (result.error_message or "").casefold()
-    category = E.SUCCESS if result.success else result.error_type or ERROR_CODES.get(result.error_code)
-    if category is None:
-        if re.search(r"\btable\b.*\bdoesn't exist\b", message):
-            category = E.UNKNOWN_TABLE
+    category = E.SUCCESS if result.success else ERROR_CODES.get(result.error_code, result.error_type)
+    if category is None and re.search(r"\btable\b.*\bdoesn't exist\b", message):
+        category = E.UNKNOWN_TABLE
     if category is None:
         category = next(
             (group for group, terms in MESSAGE_GROUPS.items() if any(term in message for term in terms)),

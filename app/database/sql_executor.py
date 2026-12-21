@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from math import ceil
 from time import monotonic
 
@@ -22,8 +23,10 @@ class SQLExecutor:
         started = monotonic()
         validation = validate_sql(sql, self.config.name)
         if validation.error:
-            return ExecutionResult(success=False, stage="validation", source="validator",
-                                   error_message=validation.error, error_type=ErrorType.SAFETY_ERROR)
+            return ExecutionResult(
+                success=False, stage="validation", source="validator", error_message=validation.error,
+                error_type=ErrorType.SAFETY_ERROR, execution_time_ms=(monotonic() - started) * 1000,
+            )
 
         deadline = started + timeout
         # 每次调用独立跟踪阶段，客户端等待超时也能保留最后到达的位置。
@@ -50,7 +53,7 @@ class SQLExecutor:
                                      error_code=issue.code, error_message=issue.message)
         return result.model_copy(update={"execution_time_ms": (monotonic() - started) * 1000})
 
-    def _execute(self, sql: str, deadline: float, enter) -> ExecutionResult:
+    def _execute(self, sql: str, deadline: float, enter: Callable[[FeedbackStage], None]) -> ExecutionResult:
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError
@@ -81,11 +84,11 @@ class SQLExecutor:
                 )
             connection.exec_driver_sql(f"SET SESSION lock_wait_timeout = {max(1, ceil(remaining))}")
             connection.exec_driver_sql("START TRANSACTION READ ONLY")
-            if monotonic() >= deadline:
-                raise TimeoutError
-
             driver = connection.connection.driver_connection
             cursor = driver.cursor(SSCursor)
+            if monotonic() >= deadline:
+                cursor.close()
+                raise TimeoutError
             complete = False
             try:
                 enter("execution")

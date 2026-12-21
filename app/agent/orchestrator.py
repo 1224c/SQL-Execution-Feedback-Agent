@@ -36,20 +36,23 @@ class Orchestrator:
         attempts: list[AttemptRecord] = []
         seen: set[str] = set()
         repair_count = retry_count = timeout_retries = 0
-        retry_pending = accepted = False
-
-        while monotonic() < deadline:
-            validation = validate_sql(current_sql, self.database_name)
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                break
+        track_repair_sql = (
+            strategy == Strategy.FEEDBACK_REPAIR and self.config.repair_enabled and self.repairer is not None
+        )
+        # 先校验可注入的执行回调；SQLExecutor 自身也为独立调用保留校验。
+        validation = validate_sql(current_sql, self.database_name)
+        while (remaining := deadline - monotonic()) > 0:
             if validation.expression is not None:
-                if retry_pending:
+                retrying = bool(attempts and attempts[-1].action == Action.RETRY)
+                if not retrying and track_repair_sql:
+                    seen.add(validation.expression.sql(dialect="mysql", comments=False))
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    break
+                if retrying:
                     retry_count += 1
                     if attempts[-1].feedback.error_type == ErrorType.TIMEOUT:
                         timeout_retries += 1
-                retry_pending = False
-                seen.add(validation.expression.sql(dialect="mysql", comments=False))
                 result = self.execute(current_sql, min(self.config.sql_timeout, remaining))
             else:
                 result = ExecutionResult(
@@ -66,23 +69,29 @@ class Orchestrator:
                 feedback=feedback, action=decision.action, decision_reason=decision.reason,
             )
             attempts.append(record)
-            reason = decision.reason
-            if decision.action in {Action.ACCEPT, Action.TERMINATE}:
-                accepted = decision.action == Action.ACCEPT
+            if decision.action == Action.ACCEPT:
+                reason = None
+                break
+            if decision.action == Action.TERMINATE:
+                reason = decision.reason
                 break
             if decision.action == Action.RETRY:
-                retry_pending = True
-                reason = "task_budget_exhausted"
                 continue
 
+            if not self.config.repair_enabled:
+                record.repair_error = reason = "repair_disabled"
+                break
             if self.repairer is None or self.read_schema is None:
                 record.repair_error = reason = "repair_unavailable"
                 break
             # 仅在修正需要时读取一次 Schema，Direct 与成功查询不会增加元数据请求。
             if schema is None:
                 schema_started = monotonic()
+                remaining = deadline - schema_started
+                if remaining <= 0:
+                    break
                 try:
-                    schema = self.read_schema(min(self.config.sql_timeout, deadline - monotonic()))
+                    schema = self.read_schema(min(self.config.sql_timeout, remaining))
                 except TimeoutError:
                     record.repair_error = reason = "schema_timeout"
                     break
@@ -95,7 +104,6 @@ class Orchestrator:
                     record.schema_time_ms = (monotonic() - schema_started) * 1000
             remaining = deadline - monotonic()
             if remaining <= 0:
-                reason = "task_budget_exhausted"
                 break
 
             repair_count += 1
@@ -110,7 +118,6 @@ class Orchestrator:
             record.repair_proposal = proposal = outcome.proposal
             record.repair_error = outcome.error
             if monotonic() >= deadline:
-                reason = "task_budget_exhausted"
                 break
             if proposal is None:
                 reason = outcome.error or "invalid_llm_response"
@@ -130,16 +137,12 @@ class Orchestrator:
             if validation.expression.sql(dialect="mysql", comments=False) in seen:
                 record.repair_error = reason = "duplicate_repair"
                 break
-            if monotonic() >= deadline:
-                reason = "task_budget_exhausted"
-                break
             current_sql = candidate
-            reason = "task_budget_exhausted"
 
         return RunResult(
             strategy=strategy, task_description=task_description, initial_sql=initial_sql,
             final_sql=attempts[-1].sql if attempts else initial_sql,
-            final_status="success" if accepted else "terminated", termination_reason=None if accepted else reason,
+            final_status="success" if reason is None else "terminated", termination_reason=reason,
             total_attempts=sum(attempt.submitted for attempt in attempts), repair_count=repair_count,
             retry_count=retry_count, total_execution_time_ms=(monotonic() - started) * 1000,
             total_db_time_ms=sum(attempt.feedback.execution_time_ms for attempt in attempts),

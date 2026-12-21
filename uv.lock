@@ -715,12 +715,16 @@ name = "sql-execution-feedback-agent"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
-    { name = "openai" },
     { name = "pydantic" },
     { name = "pymysql", extra = ["rsa"] },
     { name = "python-dotenv" },
     { name = "sqlalchemy" },
     { name = "sqlglot" },
+]
+
+[package.optional-dependencies]
+repair = [
+    { name = "openai" },
 ]
 
 [package.dev-dependencies]
@@ -730,13 +734,14 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "openai", specifier = ">=1.70,<3" },
+    { name = "openai", marker = "extra == 'repair'", specifier = ">=1.70,<3" },
     { name = "pydantic", specifier = ">=2.10,<3" },
     { name = "pymysql", extras = ["rsa"], specifier = ">=1.1,<2" },
     { name = "python-dotenv", specifier = ">=1.0,<2" },
     { name = "sqlalchemy", specifier = ">=2.0,<2.1" },
     { name = "sqlglot", specifier = ">=28.10,<29" },
 ]
+provides-extras = ["repair"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8.3,<10" }]

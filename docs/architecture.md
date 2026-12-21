@@ -9,7 +9,8 @@ flowchart TD
     F --> D["Decision Maker 决策"]
     V -->|拒绝| D
     D -->|RETRY| V
-    D -->|REPAIR| R["Repairer 读取 Schema 并请求修正"]
+    D -->|REPAIR 且工具可用| R["读取 Schema，调用 SQLRepairer"]
+    D -->|REPAIR 且工具关闭或缺失| T
     R -->|合格候选| V
     D -->|ACCEPT 或 TERMINATE| T["RunResult 和完整轨迹"]
     R -->|修正失败| T
@@ -30,6 +31,10 @@ flowchart TD
 | `orchestrator` | `Orchestrator.run(initial_sql, task_description, strategy)` 返回 `RunResult` |
 | `benchmark_runner` | `BenchmarkRunner.run(cases, strategies, repetitions)` 配对实验并落盘 |
 
+单次调用先执行 `SQLExecutor.execute`，然后按需用 `analyze` 获得分类反馈。闭环调用由 `Orchestrator.run` 使用同一执行接口，把分类反馈交给 `DecisionMaker`。只有获得 `REPAIR` 且修正工具可用时才调用 `SQLRepairer`。真实 SDK 属于 `repair` 可选依赖，实验二用 `MockLLM` 走同一提案接口。
+
+实验一与实验二各自保留入口和判定条件。两者从 `experiment_setup.py` 复用临时 MySQL、故障执行器与反馈匹配，输出分别落在 `logs/experiment_1` 与 `logs/experiment_2`。
+
 ## 执行与安全
 
 查询和修正提案都使用 MySQL 方言 AST 校验。不能解析或不能验证为只读的 SQL 在本地终止。通过校验后提交原始文本，保留 SQL 语义和 MySQL 原始错误。Benchmark 的语法案例选择了能通过 SELECT 结构检查、由 MySQL 8.0 拒绝的负数 LIMIT。
@@ -42,8 +47,8 @@ PyMySQL 的无缓冲游标保留前 `MAX_ROWS` 行并多探测一行，截断时
 
 反馈分类为确定性规则。每次尝试都保存在 `attempts`。新轨迹中 `feedback.stage` 区分 validation（本地安全检查）、connection（连接）、session（会话设置）和 execution（执行用户查询）。`feedback.source` 区分 validator、driver、mysql、client 或 unknown。`submitted=true` 表示已到达驱动执行目标查询的调用点，收到服务端响应还要核对来源和错误码。`total_attempts` 统计这些提交，校验和连接失败仍保留尝试记录。旧日志缺少来源字段时无法仅凭 submitted 确认提交。
 
-修正失败的候选及原因附在触发 `REPAIR` 的记录中，最终终止原因保存在任务级字段。`repair_count` 统计向修正器发起的调用，`retry_count` 统计实际进入执行器的重试，`final_sql` 保存最后处理的 SQL。
+修正调用故障、不可用状态与候选信息附在触发 `REPAIR` 的尝试记录中。关闭修正时记录 `repair_disabled`，缺少可用工具时记录 `repair_unavailable`，两者均保留原始执行反馈并以终止状态返回。LLM 错误写入 `repair_error`。`repair_count` 统计向修正器发起的调用，`retry_count` 统计实际进入执行器的重试，`final_sql` 保存最后处理的 SQL。
 
 ## 将来接入多条 SQL
 
-工作流可直接复用 `SQLExecutor`、`Feedback`、`DecisionMaker` 和 `SQLRepairer`，将 `Orchestrator.run` 作为一个独立执行单元。通过 `run_id`、`case_id` 和 `experiment_id` 可定位单元执行历史。后续依赖识别、调度和全局预算可由外层工作流实现。
+工作流可复用 `SQLExecutor`、`Feedback`、`DecisionMaker` 和 `SQLRepairer`，也可将 `Orchestrator.run` 作为一个独立执行单元。外层可维护任务 ID 与 `run_id` 的对应关系，使用 `case_id` 和 `experiment_id` 关联评价记录。参数绑定可在执行器的驱动调用处单独扩展，当前接口接收完整 SQL。上游结果由外层工作流传递，当前行集带 `truncated` 标记，只有完整结果才适合作为默认输入。依赖识别、调度和全局预算由后续编排层负责。

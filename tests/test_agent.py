@@ -104,13 +104,39 @@ def test_direct_never_reads_schema_or_calls_llm(make_agent):
     assert result.attempts[0].action == Action.TERMINATE
 
 
-def test_transient_retry_does_not_call_model(make_agent):
-    agent, calls = make_agent(reply(), responses=[ExecutionResult(success=False, error_code=2003), SUCCESS])
+@pytest.mark.parametrize("repair_enabled", [True, False])
+def test_transient_retry_does_not_call_model(make_agent, repair_enabled):
+    agent, calls = make_agent(
+        reply(), responses=[ExecutionResult(success=False, error_code=2003), SUCCESS],
+        config=RunConfig(repair_enabled=repair_enabled),
+    )
     result = agent.run(FIXED)
     assert result.final_status == "success"
     assert result.retry_count == 1
     assert calls["sql"] == [FIXED, FIXED]
     assert not calls["prompts"]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_repair_requested_without_repair_call(make_agent, enabled):
+    agent, calls = make_agent(reply(), config=RunConfig(repair_enabled=enabled))
+    if enabled:
+        agent.repairer = None
+    result = agent.run(INITIAL)
+    reason = "repair_unavailable" if enabled else "repair_disabled"
+    assert result.final_status == "terminated"
+    assert result.termination_reason == reason
+    assert result.repair_count == 0
+    assert result.attempts[0].action == Action.REPAIR
+    assert result.attempts[0].repair_error == reason
+    assert result.attempts[0].feedback.error_code == 1054
+    assert calls == {"sql": [INITIAL], "prompts": [], "schema": []}
+
+
+def test_session_failure_does_not_request_query_repair():
+    feedback = analyze(ExecutionResult(success=False, stage="session", source="mysql", error_code=1054))
+    decision = DecisionMaker().decide(feedback, Strategy.FEEDBACK_REPAIR, RunConfig(), 0, 0, 5)
+    assert decision.action == Action.TERMINATE
 
 
 @pytest.mark.parametrize(("source", "code", "remaining", "used", "reason"), [

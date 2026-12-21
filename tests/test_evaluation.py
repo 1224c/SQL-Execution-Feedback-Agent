@@ -95,6 +95,23 @@ def test_benchmark_metrics_logs_and_reference_isolation(tmp_path):
         assert len(list(csv.DictReader(stream))) == 2
 
 
+def test_unsafe_reference_never_reaches_executor(tmp_path):
+    case = BenchmarkCase(
+        case_id="bad-reference", task_description="查询值", initial_sql="SELECT 1",
+        reference_sql="SELECT 1; SELECT 2", error_category="SUCCESS",
+    )
+    agent = Orchestrator(lambda sql, timeout: sample([(1,)]), RunConfig())
+
+    def reference(sql, timeout):
+        raise AssertionError("Unsafe reference reached execution callback")
+
+    runner = BenchmarkRunner(agent, reference, ExperimentLogger(tmp_path), {})
+    result, = runner.run([case], [Strategy.DIRECT], 1)
+    assert result["execution_success_rate"] == 1
+    assert result["evaluable_tasks"] == 0
+    assert result["result_correctness"] is None
+
+
 def test_supplied_benchmark_contains_required_cases():
     from pathlib import Path
 

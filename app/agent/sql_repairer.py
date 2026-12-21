@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from time import monotonic
 
 from pydantic import ValidationError
 
@@ -26,6 +27,7 @@ class SQLRepairer:
         schema: str, feedback: Feedback, attempts: list[AttemptRecord],
         repair_number: int, remaining: float,
     ) -> RepairOutcome:
+        deadline = monotonic() + remaining
         prompt = json.dumps({
             "task_description": task,
             "initial_sql": initial_sql,
@@ -35,7 +37,7 @@ class SQLRepairer:
             "attempt_history": [attempt.model_dump(mode="json") for attempt in attempts],
             "repair_number": repair_number,
         }, ensure_ascii=False)
-        timeout = min(remaining, self.timeout)
+        timeout = min(deadline - monotonic(), self.timeout)
         try:
             reply = run_bounded(lambda: self.client.complete(REPAIR_SYSTEM_PROMPT, prompt, timeout), timeout)
         except TimeoutError:

@@ -39,7 +39,7 @@ class DecisionMaker:
             if remaining < config.sql_timeout:
                 return Decision(Action.TERMINATE, "insufficient_time_for_retry")
             return Decision(Action.RETRY, "timeout_retry_budget_available")
-        if feedback.error_type in self.repairable:
+        if feedback.stage == "execution" and feedback.error_type in self.repairable:
             if repair_count >= config.max_repairs:
                 return Decision(Action.TERMINATE, "repair_limit_reached")
             return Decision(Action.REPAIR, "repairable_execution_error")

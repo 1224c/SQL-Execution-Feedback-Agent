@@ -29,7 +29,6 @@ AMBIGUOUS_COMMENT = re.compile(r"--(?=[^ \t\r\n\f\v])")
 class Validation:
     expression: exp.Expression | None = None
     error: str | None = None
-    parse_error: bool = False
 
 
 def validate_sql(sql: str, database: str | None = None) -> Validation:
@@ -40,7 +39,7 @@ def validate_sql(sql: str, database: str | None = None) -> Validation:
     try:
         parsed = sqlglot.parse(sql, read="mysql", error_level=ErrorLevel.RAISE)
     except (SqlglotError, RecursionError):
-        return Validation(error="Unable to verify SQL with the MySQL parser", parse_error=True)
+        return Validation(error="Unable to verify SQL with the MySQL parser")
     if len(parsed) == 2 and isinstance(parsed[-1], exp.Semicolon):
         parsed.pop()  # SQLGlot 单独保存分号后方的注释。
     if len(parsed) != 1 or not isinstance(parsed[0], QUERY):

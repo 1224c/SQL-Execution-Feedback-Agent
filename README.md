@@ -1,8 +1,8 @@
 # SQL-Execution-Feedback-Agent
 
-本项目服务于《基于执行反馈的多条 SQL 任务编排研究》的单条 SQL 实验阶段。输入是外部已经生成的 MySQL 查询，系统根据数据库执行反馈决定接受结果、修正 SQL、重试或终止。可选的任务描述只在修正阶段帮助保留查询意图。
+本项目是《基于执行反馈的多条 SQL 任务编排研究》的单条 SQL 基础实验系统。输入是外部已生成的 MySQL 查询，研究重点是执行、反馈表示与分类，以及基于反馈的规则决策。SQL 修正是可选的辅助操作，任务描述只在修正阶段使用。
 
-当前研究范围是一条只读查询及其修正过程，不包含初始 SQL 生成、任务拆解、依赖建模和调度。查询成功只说明数据库完成了执行。Benchmark 使用独立的参考结果评价查询语义。
+当前执行单元处理一条只读查询。任务依赖分析、调度和动态编排属于下一阶段。查询是否执行成功由数据库反馈给出，查询结果是否正确由 Benchmark 使用独立的参考结果评价。
 
 ## 安装与配置
 
@@ -54,9 +54,15 @@ DB_CHARSET=utf8mb4
 uv run python -m app.cli check-db
 ```
 
-### 配置模型
+### 启用或关闭辅助修正
 
-`direct` 无需模型配置。仅在反馈策略决定修正时，客户端才调用 OpenAI 兼容的 Chat Completions 接口。按所用服务商填写 `.env`。
+基础安装支持单次执行、规则决策、重试和 Mock Repair。需要调用真实模型时安装可选依赖，再按所用服务商填写 `.env`。使用 venv 时可执行 `pip install ".[repair]"`。
+
+```powershell
+uv sync --extra repair
+```
+
+启用真实修正后，带 `uv run` 的命令使用 `uv run --extra repair python`，保留环境中的 SDK。
 
 ```dotenv
 LLM_API_KEY=
@@ -64,9 +70,12 @@ LLM_BASE_URL=
 LLM_MODEL=
 LLM_TEMPERATURE=0
 LLM_TIMEOUT=60
+REPAIR_ENABLED=true
 ```
 
 兼容服务填写服务商提供的 API Base URL 和模型 ID。使用 OpenAI 官方接口时可留空 `LLM_BASE_URL`，由 SDK 采用其默认地址。该接口只接收 SQL、任务描述、字段结构和错误反馈等修正上下文。使用非本地服务时，选择适合发送到该服务的实验 SQL 和任务描述。
+
+设置 `REPAIR_ENABLED=false` 或在 `run`、`benchmark` 命令中传入 `--no-repair`，可以保留反馈决策和有限重试，同时关闭修正调用。产生 `REPAIR` 决策时，轨迹保留请求，任务以 `repair_disabled` 终止，`repair_count` 为 0。未配置可用 SDK、模型或密钥时对应 `repair_unavailable`。`--max-repairs 0` 继续表示决策层的修正预算为零。
 
 ## 执行与实验
 
@@ -103,24 +112,25 @@ uv run python -m app.cli run --sql "SELECT name, age FROM employee WHERE age > 2
 在模型配置完成后，使用一个缺失字段的查询触发真实反馈修正。
 
 ```powershell
-uv run python -m app.cli run --sql "SELECT name, employee_age FROM employee WHERE age > 25" --task-description "查询年龄大于 25 岁的员工姓名和年龄" --strategy feedback_repair
+uv run --extra repair python -m app.cli run --sql "SELECT name, employee_age FROM employee WHERE age > 25" --task-description "查询年龄大于 25 岁的员工姓名和年龄" --strategy feedback_repair
 ```
 
 运行六个案例的完整对照实验。
 
 ```powershell
-uv run python -m app.cli benchmark --file data/benchmark.json --strategies direct,feedback_repair
+uv run --extra repair python -m app.cli benchmark --file data/benchmark.json --strategies direct,feedback_repair
 ```
 
 可以重复传入 `--case-id` 选择多个案例，并调节重复次数与修正预算。
 
 ```powershell
-uv run python -m app.cli benchmark --case-id case_002 --case-id case_003 --strategies direct,feedback_repair --max-repairs 2 --repetitions 3
+uv run --extra repair python -m app.cli benchmark --case-id case_002 --case-id case_003 --strategies direct,feedback_repair --max-repairs 2 --repetitions 3
 uv run python -m app.cli benchmark --strategies direct
 ```
 
 | 配置 | 默认值 | 含义 |
 | --- | --- | --- |
+| `REPAIR_ENABLED` | true | 允许装配可用的修正工具 |
 | `MAX_REPAIRS` | 3 | 每个任务允许的模型修正调用次数 |
 | `MAX_RETRIES` | 1 | 每个任务允许的暂时性错误重试次数 |
 | `MAX_TIMEOUT_RETRIES` | 0 | MySQL 3024 超时重试子限额，同时受 MAX_RETRIES 限制，且剩余预算需覆盖一次 SQL_TIMEOUT |
@@ -135,6 +145,18 @@ uv run python -m app.cli benchmark --strategies direct
 
 ## 模块与调用关系
 
+```text
+app/
+├── cli.py, config.py, schemas.py
+├── database/   连接、Schema、校验、单次执行
+├── agent/      反馈分类、规则决策、单条控制器、可选修正
+├── evaluation/ 实验入口、共用环境、基准与指标
+└── utils/      超时、序列化与日志
+data/           演示库和基准案例
+tests/          单元与 MySQL 集成测试
+docs/           架构与实验协议
+```
+
 | 目录 | 职责 |
 | --- | --- |
 | `app/config.py`、`app/schemas.py` | 环境配置，查询、反馈、修正提案和实验记录结构 |
@@ -145,7 +167,31 @@ uv run python -m app.cli benchmark --strategies direct
 | `app/utils/` | I/O 等待预算、序列化和日志 |
 | `data/`、`tests/`、`docs/` | 演示数据、测试和实验协议 |
 
-CLI 把初始 SQL 交给控制器。控制器和执行器先检查单条只读查询，再将原文提交 MySQL。反馈分类优先使用 MySQL 错误代码并保留错误消息。Direct 在一次执行后结束。Feedback Repair 对明确可修复的错误读取 Schema 并请求结构化提案，对暂时性网络或资源错误可有限重试。提案需通过 JSON 校验、置信度阈值、重复检查和 SQL 安全校验。成功和空结果都会接受。Benchmark 另外执行参考 SQL 来评价最终结果。
+CLI 把初始 SQL 交给控制器。控制器先校验输入，执行器也对独立调用执行安全校验。反馈分类优先使用 MySQL 错误码并保留原始信息。规则决策根据反馈和预算选择接受、重试、请求修正或终止。控制器只在需要且具备可用工具时读取 Schema 并请求修正。修正提案通过安全校验后才能执行。Benchmark 在评价侧运行参考 SQL。
+
+### 从 Python 调用单条执行单元
+
+```python
+from app.agent.feedback_analyzer import analyze
+from app.agent.orchestrator import Orchestrator
+from app.config import Settings
+from app.database.sql_executor import SQLExecutor
+
+settings = Settings.load()
+sql = "SELECT name, age FROM employee WHERE age > 25"
+executor = SQLExecutor(settings.db, settings.run.max_rows)
+
+# 单次执行取得原始结果，再独立分类。
+raw = executor.execute(sql, timeout=settings.run.sql_timeout)
+feedback = analyze(raw)
+
+# 单条闭环，由控制器维护行动与预算。此例关闭修正调用。
+config = settings.run.model_copy(update={"repair_enabled": False})
+agent = Orchestrator(executor.execute, config, database_name=settings.db.name)
+run = agent.run(sql)
+```
+
+单次接口返回查询行、阶段、来源、错误码、原始消息、耗时和截断标记。闭环接口另外返回 `attempts`、实际提交与重试次数和最终状态。下一阶段的编排层可用 `run_id` 关联自己的任务标识，并按工作流的预算选择调用方式。
 
 ### 输出与指标
 

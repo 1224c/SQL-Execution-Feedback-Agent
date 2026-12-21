@@ -1,8 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib.util import find_spec
 from typing import Protocol
-
-from openai import OpenAI, OpenAIError
 
 from app.config import LLMConfig
 
@@ -25,10 +24,18 @@ class OpenAIClient:
     def __init__(self, config: LLMConfig):
         self.config = config
 
+    @property
+    def available(self) -> bool:
+        return bool(self.config.api_key.get_secret_value() and self.config.model and find_spec("openai"))
+
     def complete(self, system_prompt: str, user_prompt: str, timeout: float) -> LLMReply:
         api_key = self.config.api_key.get_secret_value()
         if not api_key or not self.config.model:
             raise LLMError("LLM_API_KEY and LLM_MODEL are required for repair")
+        try:
+            from openai import OpenAI, OpenAIError
+        except ImportError:
+            raise LLMError("Install the repair extra to use the OpenAI client") from None
         try:
             with OpenAI(api_key=api_key, base_url=self.config.base_url, timeout=timeout, max_retries=0) as client:
                 response = client.chat.completions.create(
