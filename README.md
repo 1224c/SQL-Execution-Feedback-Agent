@@ -143,6 +143,26 @@ uv run python -m app.evaluation.scheduling_experiment --scheduler dag_parallel -
 
 [调度架构和字段定义](docs/scheduling_architecture.md) · [实验四第一阶段报告](docs/experiment_4_stage_1_report.md)
 
+### 实验五 · 多智能体 SQL 编排
+
+输入是外部提供的 SQL DAG、任务目标与可选检查点。检查点先读取真实节点反馈，再决定是否释放后继。需要调整时保存产物与结构化建议，等待人工处理。日常 CLI 使用当前 `.env` 的数据库配置。
+
+```powershell
+uv run python -m app.cli agent-workflow-run --file data/agent_workflow_benchmark.json --workflow-id agent_008 --agent-mode mock
+uv run python -m app.cli agent-workflow-run --file data/agent_workflow_benchmark.json --workflow-id agent_008 --agent-mode static
+uv run python -m app.cli agent-workflow-run --file data/agent_workflow_benchmark.json --workflow-id agent_008 --agent-mode real --scheduler dag_parallel --max-workers 4
+```
+
+真实模式使用 `LLM_API_KEY`、`LLM_MODEL` 及现有 OpenAI 兼容配置，需安装 `repair` 可选依赖。`--max-model-calls` 和 `--max-agent-rounds` 控制每轮预算。静态模式使用原 DAG 调度。以下基准启动独立 MySQL，并将实验日志保存到 `logs/experiment_5/`。
+
+```powershell
+uv run python -m app.evaluation.agent_orchestration_experiment --mode mock --repetitions 3
+uv run python -m app.evaluation.agent_orchestration_experiment --mode static --repetitions 3
+uv run python -m app.evaluation.agent_orchestration_experiment --mode real --case-id E5-08 --repetitions 3
+```
+
+[多智能体架构](docs/multi_agent_architecture.md) · [实验五协议](docs/experiment_5_protocol.md) · [实验五报告](docs/experiment_5_report.md)
+
 ### 单条查询和策略对照
 
 先运行一条有效查询。CLI 返回读取的行、完成状态和执行轨迹。

@@ -47,6 +47,7 @@ class WorkflowStatus(StrEnum):
     PARTIAL_FAILURE = "PARTIAL_FAILURE"
     FAILED = "FAILED"
     INVALID = "INVALID"
+    PAUSED = "PAUSED"
 
 
 class StateTransition(BaseModel):

@@ -26,12 +26,18 @@ from app.workflow.workflow_executor import WorkflowExecutor
 pytestmark = [pytest.mark.mysql, pytest.mark.skipif(os.getenv("RUN_MYSQL_TESTS") != "1", reason="set RUN_MYSQL_TESTS=1")]
 
 
+class ObserverConnectionArgs(dict):
+    def __repr__(self):
+        return repr({**self, "password": "[REDACTED]"})
+
+
 @pytest.fixture(scope="module")
 def laboratory():
     password = secrets.token_hex(16)
     with isolated_mysql(observer_password=password) as db:
-        yield db, dict(host=db.host, port=db.port, user="observer", password=password,
-                       database=db.name, connect_timeout=3, read_timeout=3, write_timeout=3, autocommit=True)
+        yield db, ObserverConnectionArgs(host=db.host, port=db.port, user="observer", password=password,
+                                         database=db.name, connect_timeout=3, read_timeout=3, write_timeout=3,
+                                         autocommit=True)
 
 
 def query(connection, sql, args=None):
@@ -322,3 +328,81 @@ def test_real_connection_and_query_failures_block_only_their_graph_branches(labo
     assert j.blocked_by == ["A", "B", "V"] and g.state == "SUCCESS"
     assert set(tag for _, tag in hits) == {"multifail_A", "multifail_G"}
     assert audit_timeline(flow, run) and run.executor_calls == 4 and run.driver_calls == run.submitted_sql_count == 2
+
+
+def test_agent_same_mysql_workflow_changes_decision_only_after_observed_data_changes(laboratory):
+    from app.evaluation.agent_orchestration_experiment import checkpoint_audit
+    from app.multi_agent.orchestrator import OrchestratorAgent
+    from app.multi_agent.schemas import AgentWorkflow
+
+    db, access = laboratory
+    flow = graph("agent_gate", [
+        ("A", [], "id AS value FROM department WHERE department_name='Engineering' ORDER BY id", {}),
+        ("B", ["A"], "COUNT(*) FROM employee WHERE department_id=:x", {"x": ("A", "value")}),
+    ])
+    source = AgentWorkflow(workflow=flow, task_goal="统计唯一工程部门员工", checkpoints=["A"])
+    engine = WorkflowExecutor(SQLExecutor(db, 100), RunConfig(), scheduler=DAGParallelScheduler(2))
+    agent = OrchestratorAgent(engine)
+    with pymysql.connect(**access) as monitor:
+        before = agent.run(source)
+        query(monitor, "UPDATE department SET department_name='Engineering' WHERE id=2")
+        try:
+            after = agent.run(source)
+        finally:
+            query(monitor, "UPDATE department SET department_name='Operations' WHERE id=2")
+        hits = receipts(monitor, "agent_gate")
+    assert before.status == "COMPLETED" and before.workflow.task_results["B"].execution.rows == [(2,)]
+    assert after.status == "PAUSED_FOR_REPLAN" and after.node_states["B"] in ("PENDING", "READY")
+    assert before.facts["A"].row_count == 1 and after.facts["A"].row_count == 2
+    assert after.facts["A"].execution_status == "SUCCESS" and after.replan.affected_task_ids == ["B"]
+    assert [tag for _, tag in hits] == ["agent_gate_A", "agent_gate_B", "agent_gate_A"]
+    assert checkpoint_audit(source, before) == checkpoint_audit(source, after) == (True, 0)
+    assert audit_timeline(flow, before.workflow) and audit_timeline(flow, after.workflow, allow_paused=True)
+    print("AGENT_MYSQL_EVIDENCE", json.dumps({"calls": [before.workflow.actual_order, after.workflow.actual_order],
+          "upstream_rows": [1, 2], "status": [before.status, after.status], "server_receipts": hits}), flush=True)
+
+
+def test_agent_preserves_real_mysql_parallel_overlap(laboratory):
+    from app.multi_agent.orchestrator import OrchestratorAgent
+    from app.multi_agent.schemas import AgentWorkflow
+
+    db, access = laboratory
+    marker = "agent_overlap"
+    flow = graph(marker, [(key, [], "id FROM department", {}) for key in "AB"])
+    source = AgentWorkflow(workflow=flow, task_goal="读取两个独立只读产物", checkpoints=["A"])
+    engine = WorkflowExecutor(SQLExecutor(db, 100), RunConfig(sql_timeout=4), scheduler=DAGParallelScheduler(2))
+    with pymysql.connect(**access) as monitor, pymysql.connect(**access) as locker, ThreadPoolExecutor(1) as pool:
+        query(locker, "LOCK TABLES department WRITE")
+        pending = pool.submit(OrchestratorAgent(engine).run, source)
+        try:
+            deadline = monotonic() + 3
+            while monotonic() < deadline:
+                sample = live(monitor, marker)
+                if len(sample) == 2:
+                    break
+                sleep(0.01)
+        finally:
+            query(locker, "UNLOCK TABLES")
+        run = pending.result(timeout=7)
+        hits = receipts(monitor, marker)
+    assert run.status == "COMPLETED" and run.workflow.peak_concurrency == len(sample) == len(hits) == 2
+    assert len({thread for thread, *_ in sample}) == 2 and audit_timeline(flow, run.workflow)
+    print("AGENT_MYSQL_OVERLAP", json.dumps({"observed_peak": len(sample), "executor_peak": run.workflow.peak_concurrency,
+                                            "server_receipts": hits}), flush=True)
+
+
+def test_agent_cli_uses_mysql_and_writes_auditable_output(laboratory, monkeypatch, tmp_path, capsys):
+    from app.cli import main
+    from app.config import LLMConfig, Settings
+
+    db, _ = laboratory
+    log_root = tmp_path.parent / "e5-cli"
+    monkeypatch.setattr(Settings, "load", lambda: Settings(db=db, run=RunConfig(), llm=LLMConfig(), log_dir=log_root))
+    exit_code = main(["agent-workflow-run", "--workflow-id", "agent_008", "--agent-mode", "mock"])
+    capture = capsys.readouterr()
+    assert exit_code == 0, capture.err
+    output = json.loads(capture.out)
+    assert output["status"] == "COMPLETED" and output["facts"]["A"]["row_count"] == 1
+    log_dir = log_root / "agent_workflow_runs" / output["run_id"]
+    assert json.loads((log_dir / "run_metadata.json").read_text(encoding="utf-8"))["mode"] == "mock"
+    assert (log_dir / "agent_messages.jsonl").exists() and (log_dir / "workflow_traces.jsonl").exists()

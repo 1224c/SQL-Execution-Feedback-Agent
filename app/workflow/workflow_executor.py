@@ -2,6 +2,8 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from functools import partial
 from time import monotonic_ns
+from typing import Protocol
+from uuid import uuid4
 
 from app.agent.feedback_analyzer import analyze
 from app.config import RunConfig
@@ -11,10 +13,17 @@ from app.workflow.dependency_graph import InvalidWorkflow, topological_order
 from app.workflow.parameter_resolver import BindingError, resolve_parameters
 from app.workflow.schedulers import SerialScheduler
 from app.workflow.schedulers.base import Invocation, Query, Scheduler, SchedulingError
-from app.workflow.schemas import ConcurrencyEvent, TaskResult, TaskState, Workflow, WorkflowRunResult, WorkflowStatus
+from app.workflow.schemas import ConcurrencyEvent, StateTransition, TaskResult, TaskState, Workflow, WorkflowRunResult, WorkflowStatus
 from app.workflow.state_manager import StateManager
 
 TERMINAL = frozenset({TaskState.SUCCESS, TaskState.FAILED, TaskState.BLOCKED})
+
+
+class WorkflowObserver(Protocol):
+    """协调线程上的同步回调。终态回调返回 False 后停止接纳新任务。"""
+
+    def transition(self, event: StateTransition) -> None: ...
+    def terminal(self, task: TaskResult) -> bool: ...
 
 
 class WorkflowExecutor:
@@ -27,24 +36,27 @@ class WorkflowExecutor:
         self.task_executors = dict(task_executors or {})
         self.scheduler = scheduler if scheduler is not None else SerialScheduler()
 
-    def run(self, workflow: Workflow) -> WorkflowRunResult:
+    def run(self, workflow: Workflow, *, observer: WorkflowObserver | None = None,
+            run_id: str | None = None) -> WorkflowRunResult:
         started = monotonic_ns()
+        run_id = run_id or str(uuid4())
         input_tasks = [(task.task_id, task.depends_on) for task in workflow.tasks]
         graph = {task.task_id: task.depends_on for task in workflow.tasks}
         try:
             order = topological_order(workflow)
         except InvalidWorkflow as exc:
             return WorkflowRunResult(
-                workflow_id=workflow.workflow_id, final_status=WorkflowStatus.INVALID,
+                workflow_id=workflow.workflow_id, run_id=run_id, final_status=WorkflowStatus.INVALID,
                 total_tasks=len(workflow.tasks), dependency_graph=graph, input_tasks=input_tasks, origin_ns=started,
                 total_time_ms=(monotonic_ns() - started) / 1e6, validation_error=str(exc),
                 scheduling_strategy=self.scheduler.name, max_workers=self.scheduler.max_workers,
             )
 
-        context = _RunContext(workflow, order, self.executor, self.task_executors, self.config.sql_timeout)
+        context = _RunContext(workflow, order, self.executor, self.task_executors, self.config.sql_timeout, observer)
         try:
             self.scheduler.schedule(graph, order, context)
-            if set(context.states.states.values()) - TERMINAL:
+            unfinished = set(context.states.states.values()) - TERMINAL
+            if TaskState.RUNNING in unfinished or (unfinished and not context.paused):
                 raise SchedulingError("Scheduler returned with unfinished tasks")
             if set(context.submission_order) != context.invocations.keys():
                 raise SchedulingError("Scheduler returned with unaccounted executor calls")
@@ -65,10 +77,12 @@ class WorkflowExecutor:
         status = WorkflowStatus.FAILED
         if successful:
             status = WorkflowStatus.SUCCESS if successful == len(order) else WorkflowStatus.PARTIAL_FAILURE
+        if unfinished:
+            status = WorkflowStatus.PAUSED
 
         io = [task.execution.io for task in context.records.values() if task.execution is not None]
         return WorkflowRunResult(
-            workflow_id=workflow.workflow_id, final_status=status, total_tasks=len(order),
+            workflow_id=workflow.workflow_id, run_id=run_id, final_status=status, total_tasks=len(order),
             successful_tasks=successful, failed_tasks=sum(state == TaskState.FAILED for state in states),
             blocked_tasks=sum(state == TaskState.BLOCKED for state in states),
             executor_calls=len(context.invocations),
@@ -93,7 +107,7 @@ class _RunContext:
 
     def __init__(
         self, workflow: Workflow, order: list[str], executor: SQLExecutor,
-        task_executors: Mapping[str, SQLExecutor], timeout: float,
+        task_executors: Mapping[str, SQLExecutor], timeout: float, observer: WorkflowObserver | None,
     ):
         self.tasks = {task.task_id: task for task in workflow.tasks}
         self.states = StateManager(self.tasks)
@@ -104,6 +118,8 @@ class _RunContext:
         self.executor = executor
         self.task_executors = task_executors
         self.timeout = timeout
+        self.observer = observer
+        self.paused = False
         self.upstream: dict[str, ExecutionResult] = {}
         self.roots_ready_ns = monotonic_ns()
         self.published_ns: dict[str, int] = {}
@@ -116,7 +132,17 @@ class _RunContext:
         self.records[task_id].state = state
         if state == TaskState.SUCCESS:
             self.published_ns[task_id] = event.monotonic_ns
+        if self.observer is not None:
+            self.observer.transition(event.model_copy())
         return event.timestamp
+
+    def _finish(self, task_id: str, state: TaskState, reason: str) -> None:
+        record = self.records[task_id]
+        finished_at = self._transition(task_id, state, reason)
+        if record.finished_time is None:
+            record.finished_time = finished_at
+        if self.observer is not None and not self.observer.terminal(record.model_copy(deep=True)):
+            self.paused = True
 
     def ready(self, task_id: str) -> bool:
         task = self.tasks[task_id]
@@ -127,7 +153,7 @@ class _RunContext:
         if blockers:
             record.blocked_by = blockers
             record.failure_reason = "upstream_not_successful"
-            record.finished_time = self._transition(task_id, TaskState.BLOCKED, record.failure_reason)
+            self._finish(task_id, TaskState.BLOCKED, record.failure_reason)
             return False
         record.dependency_ready_ns = max(
             (self.published_ns[parent] for parent in task.depends_on), default=self.roots_ready_ns,
@@ -141,7 +167,7 @@ class _RunContext:
         self._transition(task_id, TaskState.RUNNING, "preparing_query")
         if self.capacity_unconfirmed:
             record.failure_reason = "database_capacity_unconfirmed"
-            record.finished_time = self._transition(task_id, TaskState.FAILED, record.failure_reason)
+            self._finish(task_id, TaskState.FAILED, record.failure_reason)
             return None
         try:
             record.params = resolve_parameters(task, self.upstream)
@@ -156,7 +182,7 @@ class _RunContext:
             # 传给工作线程的是独立参数副本，它不持有工作流记录。
             return partial(executor.execute, task.sql, self.timeout, params=dict(record.params) or None)
 
-        record.finished_time = self._transition(task_id, TaskState.FAILED, record.failure_reason)
+        self._finish(task_id, TaskState.FAILED, record.failure_reason)
         return None
 
     def submitted(self, task_id: str) -> None:
@@ -182,7 +208,7 @@ class _RunContext:
             record.failure_reason = "executor_internal_error"
             record.failure_detail = invocation.error_type
             record.execution_time_ms = (invocation.finished_ns - invocation.started_ns) / 1e6
-            self._transition(task_id, TaskState.FAILED, record.failure_reason)
+            self._finish(task_id, TaskState.FAILED, record.failure_reason)
             return
 
         record.execution = result
@@ -193,15 +219,15 @@ class _RunContext:
         if result.io.internal_error_type:
             record.failure_reason = "executor_internal_error"
             record.failure_detail = result.io.internal_error_type
-            self._transition(task_id, TaskState.FAILED, record.failure_reason)
+            self._finish(task_id, TaskState.FAILED, record.failure_reason)
             return
         record.feedback = analyze(result)
         if result.success:
             self.upstream[task_id] = result
-            self._transition(task_id, TaskState.SUCCESS, "sql_succeeded")
+            self._finish(task_id, TaskState.SUCCESS, "sql_succeeded")
         else:
             record.failure_reason = record.feedback.error_type.value.lower()
-            self._transition(task_id, TaskState.FAILED, record.failure_reason)
+            self._finish(task_id, TaskState.FAILED, record.failure_reason)
 
     def concurrency_events(self, origin_ns: int) -> list[ConcurrencyEvent]:
         # 回放工作线程记录的执行器区间。相同单调时刻先处理结束事件。

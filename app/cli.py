@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import sys
 from pathlib import Path
+from platform import python_version
 
 from pydantic import ValidationError
 
@@ -13,6 +14,9 @@ from app.database.connection import check_database, describe_error
 from app.database.schema_reader import SchemaReader
 from app.database.sql_executor import SQLExecutor
 from app.evaluation.benchmark_runner import BenchmarkRunner, load_cases
+from app.evaluation.workflow_experiment import git_value, invocation_metadata
+from app.multi_agent.runtime import load_agent_workflow, log_agent_run, make_agent, model_metadata
+from app.multi_agent.schemas import AgentStatus, Limits
 from app.schemas import Strategy
 from app.utils.logger import ExperimentLogger
 from app.utils.serializer import json_text, json_value
@@ -65,6 +69,14 @@ def parser() -> argparse.ArgumentParser:
     workflow.add_argument("--workflow-id", help="文件包含多个工作流时指定一个 ID")
     workflow.add_argument("--scheduler", choices=SCHEDULER_NAMES, default="serial")
     workflow.add_argument("--max-workers", type=positive, help="串行模式为 1，并行模式默认 4")
+    agent = subcommands.add_parser("agent-workflow-run", help="执行带反馈检查点的实验五工作流")
+    agent.add_argument("--file", type=Path, default=Path("data/agent_workflow_benchmark.json"))
+    agent.add_argument("--workflow-id")
+    agent.add_argument("--agent-mode", choices=("static", "mock", "real"), default="mock")
+    agent.add_argument("--scheduler", choices=SCHEDULER_NAMES, default="serial")
+    agent.add_argument("--max-workers", type=positive)
+    agent.add_argument("--max-model-calls", type=positive, default=24)
+    agent.add_argument("--max-agent-rounds", type=positive, default=12)
     for experiment in (run, benchmark):
         experiment.add_argument("--max-repairs", type=nonnegative)
         experiment.add_argument("--no-repair", action="store_true", help="保留修正决策，但关闭修正调用")
@@ -86,6 +98,29 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         config = settings.run
+        if args.command == "agent-workflow-run":
+            request = load_agent_workflow(args.file, args.workflow_id)
+            scheduler = make_scheduler(args.scheduler, args.max_workers)
+            limits = Limits(max_calls=args.max_model_calls, max_rounds=args.max_agent_rounds, model_timeout=settings.llm.timeout)
+            executor = WorkflowExecutor(SQLExecutor(settings.db, config.max_rows), config, scheduler=scheduler)
+            result = make_agent(executor, args.agent_mode, settings.llm, limits).run(request)
+            agent_logger = ExperimentLogger(settings.log_dir / "agent_workflow_runs" / result.run_id, tuple(logger.secrets))
+            metadata = {**model_metadata(args.agent_mode, settings.llm, limits), "scheduler": scheduler.name,
+                        "max_workers": scheduler.max_workers, "repair_enabled": False, "retry_enabled": False,
+                        "input_sha256": hashlib.sha256(args.file.read_bytes()).hexdigest(),
+                        **invocation_metadata(), "git_commit": git_value("rev-parse", "HEAD"),
+                        "python_version": python_version()}
+            if result.workflow and result.workflow.driver_calls:
+                try:
+                    metadata["mysql_version"] = check_database(settings.db)
+                except Exception:
+                    metadata["mysql_version"] = None
+            agent_logger.write_json("run_metadata.json", metadata)
+            log_agent_run(agent_logger, result, {})
+            output = result.model_dump(exclude={"workflow", "messages", "plan"})
+            output["log_directory"] = str(agent_logger.directory)
+            print(json_text(logger.redact(json_value(output)), indent=2))
+            return 0 if result.status == AgentStatus.COMPLETED else 1
         if args.command == "workflow-run":
             try:
                 workflow = load_workflow(args.file, args.workflow_id)

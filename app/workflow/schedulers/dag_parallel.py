@@ -48,8 +48,8 @@ class DAGParallelScheduler:
 
         running: dict[Future[Invocation], str] = {}
         with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="sql-dag") as pool:
-            while ready or running:
-                while ready and len(running) < self.max_workers:
+            while running or (ready and not hooks.paused):
+                while ready and not hooks.paused and len(running) < self.max_workers:
                     _, task_id = heappop(ready)
                     query = hooks.prepare(task_id)
                     if query is None:
@@ -72,5 +72,5 @@ class DAGParallelScheduler:
                     hooks.finished(task_id, result)
                     release(task_id)
 
-        if len(terminal) != len(order):
+        if not hooks.paused and len(terminal) != len(order):
             raise SchedulingError("DAG scheduling stopped with unfinished tasks")

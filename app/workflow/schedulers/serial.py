@@ -9,6 +9,8 @@ class SerialScheduler:
 
     def schedule(self, graph: Mapping[str, list[str]], order: list[str], hooks: TaskHooks) -> None:
         for task_id in order:
+            if hooks.paused:
+                break
             if hooks.ready(task_id) and (query := hooks.prepare(task_id)) is not None:
                 hooks.submitted(task_id)
                 hooks.finished(task_id, invoke(query))

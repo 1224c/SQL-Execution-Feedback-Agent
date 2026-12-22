@@ -151,7 +151,7 @@ def review_benchmark(terminal):
 def review_mysql(terminal):
     verified = []
     for line in terminal.read_text(encoding="utf-8-sig").splitlines():
-        if "MYSQL_EVIDENCE " not in line:
+        if not line.startswith("MYSQL_EVIDENCE ") and " MYSQL_EVIDENCE " not in line:
             continue
         sample = json.loads(line.split("MYSQL_EVIDENCE ", 1)[1])
         receipts = sample["general_log"]

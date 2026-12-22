@@ -3,7 +3,7 @@ from math import isclose
 from app.workflow.schemas import TaskState as S, Workflow, WorkflowRunResult, WorkflowStatus
 
 
-def audit_timeline(workflow: Workflow, run: WorkflowRunResult) -> bool | None:
+def audit_timeline(workflow: Workflow, run: WorkflowRunResult, *, allow_paused: bool = False) -> bool | None:
     """使用同源单调时钟，将调度事件、调用区间和结果发布逐节点关联。"""
     inputs = [(task.task_id, task.depends_on) for task in workflow.tasks]
     graph = dict(inputs)
@@ -16,6 +16,10 @@ def audit_timeline(workflow: Workflow, run: WorkflowRunResult) -> bool | None:
                             run.actual_order, run.completion_order, run.submission_order,
                             run.successful_tasks, run.failed_tasks, run.blocked_tasks)) else None
     if run.origin_ns is None or run.roots_ready_ns is None or run.task_results.keys() != graph.keys():
+        return False
+    paused = run.final_status == WorkflowStatus.PAUSED
+    pending = (S.PENDING, S.READY)
+    if paused and (not allow_paused or all(task.state not in pending for task in run.task_results.values())):
         return False
 
     transitions = {key: [] for key in graph}
@@ -32,9 +36,24 @@ def audit_timeline(workflow: Workflow, run: WorkflowRunResult) -> bool | None:
     called = {}
     ios = []
     for key, task in run.task_results.items():
-        if task.task_id != key or task.depends_on != graph[key] or task.state not in (S.SUCCESS, S.FAILED, S.BLOCKED):
+        if task.task_id != key or task.depends_on != graph[key]:
             return False
         history = transitions[key]
+        if task.state in pending:
+            path = [S.PENDING] if task.state == S.PENDING else [S.PENDING, S.READY]
+            if not paused or [event.current for event in history] != path or task.blocked_by or task.submitted or any(
+                value is not None for value in (task.execution, task.feedback, task.submitted_ns, task.started_ns,
+                                                 task.finished_ns, task.submitted_time, task.started_time, task.finished_time)
+            ):
+                return False
+            if task.state == S.READY and any(
+                not transitions.get(parent) or transitions[parent][-1].current != S.SUCCESS
+                or transitions[parent][-1].monotonic_ns > history[-1].monotonic_ns for parent in graph[key]
+            ):
+                return False
+            continue
+        if task.state not in (S.SUCCESS, S.FAILED, S.BLOCKED):
+            return False
         path = [S.PENDING, S.BLOCKED] if task.state == S.BLOCKED else [S.PENDING, S.READY, S.RUNNING, task.state]
         if [event.current for event in history] != path:
             return False

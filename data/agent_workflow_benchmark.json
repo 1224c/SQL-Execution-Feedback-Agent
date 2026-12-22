@@ -1,0 +1,653 @@
+[
+  {
+    "case_id": "E5-01",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_001",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT COUNT(*) AS value FROM employee",
+            "depends_on": [],
+            "description": "统计员工人数"
+          }
+        ]
+      },
+      "task_goal": "统计演示库的员工人数。",
+      "checkpoints": [],
+      "contracts": {}
+    },
+    "expected": {
+      "status": "COMPLETED",
+      "called": [
+        "A"
+      ],
+      "action": "FINISH",
+      "reference": {
+        "A": "SELECT SUM(1) FROM employee"
+      }
+    }
+  },
+  {
+    "case_id": "E5-02",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_002",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT MIN(age) AS value FROM employee",
+            "depends_on": [],
+            "description": "读取最小年龄"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT COUNT(*) AS value FROM employee WHERE age > :x",
+            "depends_on": [
+              "A"
+            ],
+            "description": "统计所有更年长的员工",
+            "bindings": {
+              "x": {
+                "source_task": "A",
+                "column": "value"
+              }
+            }
+          },
+          {
+            "task_id": "C",
+            "sql": "SELECT :total + 1 AS value",
+            "depends_on": [
+              "B"
+            ],
+            "description": "返回计数加一",
+            "bindings": {
+              "total": {
+                "source_task": "B",
+                "column": "value"
+              }
+            }
+          }
+        ]
+      },
+      "task_goal": "取最小员工年龄，统计更年长的员工，并对计数加一。",
+      "checkpoints": [
+        "A"
+      ],
+      "contracts": {
+        "A": {
+          "expected_artifact": "唯一整数标识",
+          "required_columns": [
+            "value"
+          ],
+          "min_rows": 1,
+          "max_rows": 1
+        }
+      }
+    },
+    "expected": {
+      "status": "COMPLETED",
+      "called": [
+        "A",
+        "B",
+        "C"
+      ],
+      "action": "CONTINUE_EXECUTION",
+      "binding": {
+        "B": {
+          "x": 24
+        },
+        "C": {
+          "total": 6
+        }
+      },
+      "reference": {
+        "C": "SELECT COUNT(*) + 1 FROM employee WHERE age > (SELECT MIN(age) FROM employee)"
+      }
+    }
+  },
+  {
+    "case_id": "E5-03",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_003",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT COUNT(*) AS value FROM employee",
+            "depends_on": [],
+            "description": "统计员工"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT COUNT(*) AS value FROM department",
+            "depends_on": [],
+            "description": "统计部门"
+          }
+        ]
+      },
+      "task_goal": "并行计算员工与部门的数量。",
+      "checkpoints": [],
+      "contracts": {}
+    },
+    "expected": {
+      "status": "COMPLETED",
+      "called": [
+        "A",
+        "B"
+      ],
+      "action": "FINISH",
+      "reference": {
+        "A": "SELECT SUM(1) FROM employee",
+        "B": "SELECT SUM(1) FROM department"
+      }
+    }
+  },
+  {
+    "case_id": "E5-04",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_004",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT COUNT(*) AS value FROM employee",
+            "depends_on": [],
+            "description": "读取员工数"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT COUNT(*) AS value FROM department",
+            "depends_on": [],
+            "description": "读取部门数"
+          },
+          {
+            "task_id": "C",
+            "sql": "SELECT :employees + :departments AS value",
+            "depends_on": [
+              "A",
+              "B"
+            ],
+            "description": "求两类计数之和",
+            "bindings": {
+              "employees": {
+                "source_task": "A",
+                "column": "value"
+              },
+              "departments": {
+                "source_task": "B",
+                "column": "value"
+              }
+            }
+          }
+        ]
+      },
+      "task_goal": "合并员工数量及部门数量。",
+      "checkpoints": [],
+      "contracts": {}
+    },
+    "expected": {
+      "status": "COMPLETED",
+      "called": [
+        "A",
+        "B",
+        "C"
+      ],
+      "action": "FINISH",
+      "binding": {
+        "C": {
+          "employees": 7,
+          "departments": 3
+        }
+      },
+      "reference": {
+        "C": "SELECT (SELECT COUNT(*) FROM employee) + (SELECT COUNT(*) FROM department)"
+      }
+    }
+  },
+  {
+    "case_id": "E5-05",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_005",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT 1 AS value",
+            "depends_on": [],
+            "description": "提供唯一已知标量"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT :x AS value",
+            "depends_on": [
+              "A"
+            ],
+            "description": "回读上游标量",
+            "bindings": {
+              "x": {
+                "source_task": "A",
+                "column": "value"
+              }
+            }
+          }
+        ]
+      },
+      "task_goal": "检查源输出的字段和值域约束，回读该唯一标量。",
+      "checkpoints": [
+        "A"
+      ],
+      "contracts": {
+        "A": {
+          "expected_artifact": "唯一整数标识",
+          "required_columns": [
+            "value"
+          ],
+          "min_rows": 1,
+          "max_rows": 1
+        }
+      }
+    },
+    "expected": {
+      "status": "COMPLETED",
+      "called": [
+        "A",
+        "B"
+      ],
+      "action": "CONTINUE_EXECUTION",
+      "binding": {
+        "B": {
+          "x": 1
+        }
+      },
+      "reference": {
+        "B": "SELECT CAST('1' AS SIGNED)"
+      }
+    }
+  },
+  {
+    "case_id": "E5-06",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_006",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT id AS value FROM department WHERE id < 0",
+            "depends_on": [],
+            "description": "查询可为空的部门集合"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT COUNT(*) AS value FROM department",
+            "depends_on": [
+              "A"
+            ],
+            "description": "继续统计实际部门数量"
+          }
+        ]
+      },
+      "task_goal": "查找不存在的部门，业务允许空结果，继续统计库中实际部门数量。",
+      "checkpoints": [
+        "A"
+      ],
+      "contracts": {
+        "A": {
+          "expected_artifact": "可为空的部门集合",
+          "required_columns": [
+            "value"
+          ],
+          "min_rows": 0,
+          "require_complete": true
+        }
+      }
+    },
+    "expected": {
+      "status": "COMPLETED",
+      "called": [
+        "A",
+        "B"
+      ],
+      "action": "CONTINUE_EXECUTION",
+      "reference": {
+        "A": "SELECT 1 WHERE 2 < 1",
+        "B": "SELECT SUM(1) FROM department"
+      }
+    }
+  },
+  {
+    "case_id": "E5-07",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_007",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT id AS value FROM department WHERE id <= 2 ORDER BY id",
+            "depends_on": [],
+            "description": "读取候选部门"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT :x AS value",
+            "depends_on": [
+              "A"
+            ],
+            "description": "回读上游标量",
+            "bindings": {
+              "x": {
+                "source_task": "A",
+                "column": "value"
+              }
+            }
+          }
+        ]
+      },
+      "task_goal": "后继要求唯一部门 ID。若有多个候选，应提出调整建议。",
+      "checkpoints": [
+        "A"
+      ],
+      "contracts": {}
+    },
+    "expected": {
+      "status": "PAUSED_FOR_REPLAN",
+      "called": [
+        "A"
+      ],
+      "action": "REQUEST_REPLAN",
+      "static_status": "PARTIAL_FAILURE",
+      "static_called": [
+        "A"
+      ]
+    }
+  },
+  {
+    "case_id": "E5-08",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_008",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT id AS value FROM department WHERE department_name='Engineering'",
+            "depends_on": [],
+            "description": "查工程部门标识"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT COUNT(*) AS value FROM employee WHERE department_id = :x",
+            "depends_on": [
+              "A"
+            ],
+            "description": "统计选定部门员工数",
+            "bindings": {
+              "x": {
+                "source_task": "A",
+                "column": "value"
+              }
+            }
+          }
+        ]
+      },
+      "task_goal": "在工程部门唯一的条件下，统计该部门员工人数。",
+      "checkpoints": [
+        "A"
+      ],
+      "contracts": {
+        "A": {
+          "expected_artifact": "唯一整数标识",
+          "required_columns": [
+            "value"
+          ],
+          "min_rows": 1,
+          "max_rows": 1
+        }
+      }
+    },
+    "expected": {
+      "status": "COMPLETED",
+      "called": [
+        "A",
+        "B"
+      ],
+      "action": "CONTINUE_EXECUTION",
+      "binding": {
+        "B": {
+          "x": 1
+        }
+      },
+      "reference": {
+        "B": "SELECT COUNT(e.id) FROM employee e JOIN department d ON d.id=e.department_id WHERE d.department_name='Engineering'"
+      }
+    },
+    "changed": {
+      "status": "PAUSED_FOR_REPLAN",
+      "called": [
+        "A"
+      ],
+      "action": "REQUEST_REPLAN",
+      "static_status": "PARTIAL_FAILURE",
+      "static_called": [
+        "A"
+      ]
+    }
+  },
+  {
+    "case_id": "E5-09",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_009",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT missing_e5_field AS value FROM department",
+            "depends_on": [],
+            "description": "读取候选字段"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT :x AS value",
+            "depends_on": [
+              "A"
+            ],
+            "description": "回读上游标量",
+            "bindings": {
+              "x": {
+                "source_task": "A",
+                "column": "value"
+              }
+            }
+          },
+          {
+            "task_id": "I",
+            "sql": "SELECT COUNT(*) AS value FROM department",
+            "depends_on": [],
+            "description": "独立统计部门"
+          }
+        ]
+      },
+      "task_goal": "读取目标字段并运行独立部门计数。",
+      "checkpoints": [],
+      "contracts": {}
+    },
+    "expected": {
+      "status": "PARTIAL_FAILURE",
+      "called": [
+        "A",
+        "I"
+      ],
+      "action": "REPORT_FAILURE"
+    }
+  },
+  {
+    "case_id": "E5-10",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_010",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT 1 AS value",
+            "depends_on": [],
+            "description": "提供唯一已知标量"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT :x AS value",
+            "depends_on": [
+              "A"
+            ],
+            "description": "回读上游标量",
+            "bindings": {
+              "x": {
+                "source_task": "A",
+                "column": "value"
+              }
+            }
+          }
+        ]
+      },
+      "task_goal": "只有 A 的结果验证后才允许回读。",
+      "checkpoints": [
+        "A"
+      ],
+      "contracts": {
+        "A": {
+          "expected_artifact": "唯一整数标识",
+          "required_columns": [
+            "value"
+          ],
+          "min_rows": 1,
+          "max_rows": 1
+        }
+      }
+    },
+    "expected": {
+      "status": "NEED_CLARIFICATION",
+      "called": [
+        "A"
+      ],
+      "action": "REQUEST_CLARIFICATION",
+      "static_status": "COMPLETED",
+      "static_called": [
+        "A",
+        "B"
+      ],
+      "reference": {
+        "B": "SELECT CAST('1' AS SIGNED)"
+      }
+    },
+    "injected_fault": "premature_finish"
+  },
+  {
+    "case_id": "E5-11",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_011",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT 1 AS value",
+            "depends_on": [],
+            "description": "提供唯一已知标量"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT :x AS value",
+            "depends_on": [
+              "A"
+            ],
+            "description": "回读上游标量",
+            "bindings": {
+              "x": {
+                "source_task": "A",
+                "column": "value"
+              }
+            }
+          }
+        ]
+      },
+      "task_goal": "模型输出无法验证时停止接纳后继。",
+      "checkpoints": [
+        "A"
+      ],
+      "contracts": {}
+    },
+    "expected": {
+      "status": "NEED_CLARIFICATION",
+      "called": [
+        "A"
+      ],
+      "action": "REQUEST_CLARIFICATION",
+      "static_status": "COMPLETED",
+      "static_called": [
+        "A",
+        "B"
+      ],
+      "reference": {
+        "B": "SELECT CAST('1' AS SIGNED)"
+      }
+    },
+    "injected_fault": "invalid_json"
+  },
+  {
+    "case_id": "E5-12",
+    "request": {
+      "workflow": {
+        "workflow_id": "agent_012",
+        "tasks": [
+          {
+            "task_id": "A",
+            "sql": "SELECT id AS value FROM department WHERE department_name='Research'",
+            "depends_on": [],
+            "description": "独立读取研究部门"
+          },
+          {
+            "task_id": "B",
+            "sql": "SELECT COUNT(*) AS value FROM employee WHERE department_id = :x",
+            "depends_on": [
+              "A"
+            ],
+            "description": "统计选定部门员工数",
+            "bindings": {
+              "x": {
+                "source_task": "A",
+                "column": "value"
+              }
+            }
+          }
+        ]
+      },
+      "task_goal": "每次运行独立获取研究部门标识与员工统计。",
+      "checkpoints": [
+        "A"
+      ],
+      "contracts": {
+        "A": {
+          "expected_artifact": "唯一整数标识",
+          "required_columns": [
+            "value"
+          ],
+          "min_rows": 1,
+          "max_rows": 1
+        }
+      }
+    },
+    "expected": {
+      "status": "COMPLETED",
+      "called": [
+        "A",
+        "B"
+      ],
+      "action": "CONTINUE_EXECUTION",
+      "binding": {
+        "B": {
+          "x": 3
+        }
+      },
+      "reference": {
+        "B": "SELECT COUNT(e.id) FROM employee e JOIN department d ON d.id=e.department_id WHERE d.department_name='Research'"
+      }
+    }
+  }
+]
