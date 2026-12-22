@@ -1,5 +1,7 @@
 # 实验四第一阶段 · 多条 SQL 静态调度报告
 
+本文记录初版开发验收。当时的后续反例见[原验收报告](experiment_4_stage_1_validation_report.md)，当前实现与结论见[复验报告](experiment_4_stage_1_remediation_report.md)。
+
 ## 目标和基线
 
 从 `experiment-3-baseline`（`bc2dd00`）增量开发，验证给定 DAG 上的串行与有界并行能否产生一致结果，并检查并行情况下的依赖、状态和调用上限。基线测试 123 项通过。研究输入为外部 SQL 与明确依赖，工作流的节点、边与 SQL 在运行期间固定。

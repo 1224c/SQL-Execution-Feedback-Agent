@@ -18,6 +18,7 @@ from app.utils.logger import ExperimentLogger
 from app.utils.serializer import json_text, json_value
 from app.workflow.input import load_workflow
 from app.workflow.schedulers import SCHEDULER_NAMES, make_scheduler
+from app.workflow.schedulers.base import SchedulingError
 from app.workflow.schemas import WorkflowStatus
 from app.workflow.workflow_executor import WorkflowExecutor
 
@@ -47,7 +48,7 @@ def parse_strategies(value: str) -> list[Strategy]:
 
 
 def parser() -> argparse.ArgumentParser:
-    command = argparse.ArgumentParser(description="执行外部已生成的单条 MySQL 查询并记录反馈")
+    command = argparse.ArgumentParser(description="执行外部提供的 MySQL SQL，支持单条查询和静态 DAG 工作流")
     subcommands = command.add_subparsers(dest="command", required=True)
     subcommands.add_parser("check-db", help="检查 MySQL 连接")
     run = subcommands.add_parser("run", help="执行单条已有 SQL")
@@ -86,12 +87,29 @@ def main(argv: list[str] | None = None) -> int:
 
         config = settings.run
         if args.command == "workflow-run":
-            workflow = load_workflow(args.file, args.workflow_id)
-            scheduler = make_scheduler(args.scheduler, args.max_workers)
-            executor = WorkflowExecutor(SQLExecutor(settings.db, config.max_rows), config, scheduler=scheduler)
-            result = executor.run(workflow)
+            try:
+                workflow = load_workflow(args.file, args.workflow_id)
+                scheduler = make_scheduler(args.scheduler, args.max_workers)
+                executor = WorkflowExecutor(SQLExecutor(settings.db, config.max_rows), config, scheduler=scheduler)
+                result = executor.run(workflow)
+            except (OSError, ValueError, AttributeError, SchedulingError) as exc:
+                event = {"event": "scheduling_error" if isinstance(exc, SchedulingError) else "workflow_input_error",
+                         "error_type": type(exc).__name__, "scheduler": args.scheduler}
+                if isinstance(exc, SchedulingError):
+                    for key in ("state_transitions", "submission_order", "concurrency_events"):
+                        event[key] = getattr(exc, key, [])
+                    event["state_transitions"] = [item.model_dump() for item in event["state_transitions"]]
+                    event["concurrency_events"] = [item.model_dump() for item in event["concurrency_events"]]
+                try:
+                    event["input_sha256"] = hashlib.sha256(args.file.read_bytes()).hexdigest()
+                except OSError:
+                    pass
+                logger.append_trace("workflow_error_events.jsonl", event)
+                print(json_text({"error": event["event"], "trace_path": str(logger.directory / "workflow_error_events.jsonl")}))
+                return 2
             workflow_logger = ExperimentLogger(settings.log_dir / "workflow_runs" / result.run_id, tuple(logger.secrets))
-            workflow_logger.log_workflow(result, {"repair_enabled": False, "retry_enabled": False})
+            workflow_logger.log_workflow(result, {"repair_enabled": False, "retry_enabled": False,
+                                                  "input_sha256": hashlib.sha256(args.file.read_bytes()).hexdigest()})
             output = {**result.model_dump(), "trace_path": str(workflow_logger.directory / "workflow_traces.jsonl")}
             print(json_text(logger.redact(json_value(output)), indent=2))
             return 0 if result.final_status == WorkflowStatus.SUCCESS else 1

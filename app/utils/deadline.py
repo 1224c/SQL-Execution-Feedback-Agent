@@ -6,10 +6,7 @@ from typing import TypeVar
 T = TypeVar("T")
 
 
-def run_bounded(operation: Callable[[], T], timeout: float) -> T:
-    """限制调用者等待的墙钟时间，底层操作另有独立的网络及服务端超时。"""
-    if timeout <= 0:
-        raise TimeoutError("Operation budget exhausted")
+def start_background(operation: Callable[[], T]) -> Future[T]:
     future: Future[T] = Future()
 
     def invoke() -> None:
@@ -19,4 +16,11 @@ def run_bounded(operation: Callable[[], T], timeout: float) -> T:
             future.set_exception(exc)
 
     Thread(target=invoke, daemon=True).start()
-    return future.result(timeout=timeout)
+    return future
+
+
+def run_bounded(operation: Callable[[], T], timeout: float) -> T:
+    """仅限制等待。会产生数据库查询的调用须另外管理取消与容量。"""
+    if timeout <= 0:
+        raise TimeoutError("Operation budget exhausted")
+    return start_background(operation).result(timeout=timeout)

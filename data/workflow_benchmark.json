@@ -73,7 +73,10 @@
       "bindings": {},
       "failure_reasons": {},
       "feedback": {},
-      "references": {}
+      "references": {
+        "A": "SELECT d.id FROM department AS d WHERE d.department_name IN ('Engineering')",
+        "B": "SELECT s.region, SUM(s.sales_amount) FROM sales AS s GROUP BY s.region"
+      }
     }
   },
   {
@@ -146,7 +149,9 @@
       "failure_reasons": {},
       "feedback": {},
       "references": {
-        "C": "SELECT e.name FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering' ORDER BY e.id DESC LIMIT 1"
+        "C": "SELECT e.name FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering' ORDER BY e.id DESC LIMIT 1",
+        "A": "SELECT d.id FROM department AS d WHERE d.department_name IN ('Engineering')",
+        "B": "SELECT e.id FROM employee e JOIN department d ON d.id=e.department_id WHERE d.department_name='Engineering' ORDER BY e.id DESC LIMIT 1"
       }
     }
   },
@@ -231,7 +236,8 @@
       "references": {
         "sql_2": "SELECT COUNT(*) AS employee_count FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering'",
         "sql_3": "SELECT AVG(e.salary) AS avg_salary FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering'",
-        "sql_4": "SELECT s.region, SUM(s.sales_amount) FROM sales AS s GROUP BY s.region"
+        "sql_4": "SELECT s.region, SUM(s.sales_amount) FROM sales AS s GROUP BY s.region",
+        "sql_1": "SELECT d.id FROM department AS d WHERE d.department_name IN ('Engineering')"
       }
     }
   },
@@ -301,7 +307,9 @@
       "failure_reasons": {},
       "feedback": {},
       "references": {
-        "C": "SELECT e.name FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering' AND e.age > (SELECT MIN(age) FROM employee)"
+        "C": "SELECT e.name FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering' AND e.age > (SELECT MIN(age) FROM employee)",
+        "A": "SELECT d.id FROM department AS d WHERE d.department_name IN ('Engineering')",
+        "B": "SELECT age FROM employee ORDER BY age ASC LIMIT 1"
       }
     }
   },
@@ -475,7 +483,10 @@
         }
       },
       "references": {
-        "C": "SELECT COUNT(*) AS employee_count FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering'"
+        "C": "SELECT COUNT(*) AS employee_count FROM employee e JOIN department d ON e.department_id = d.id WHERE d.department_name = 'Engineering'",
+        "A": "SELECT d.id FROM department AS d WHERE d.department_name IN ('Engineering')",
+        "E": "SELECT CAST('1' AS SIGNED)",
+        "G": "SELECT s.region, SUM(s.sales_amount) FROM sales AS s GROUP BY s.region"
       }
     }
   },
@@ -545,7 +556,10 @@
           "source": "mysql"
         }
       },
-      "references": {}
+      "references": {
+        "A": "SELECT d.id FROM department AS d WHERE d.department_name IN ('Engineering')",
+        "B": "SELECT COUNT(e.id) FROM department d JOIN employee e ON e.department_id=d.id WHERE d.department_name='Engineering'"
+      }
     }
   },
   {
@@ -614,7 +628,10 @@
         "B": "binding_empty_result"
       },
       "feedback": {},
-      "references": {}
+      "references": {
+        "A": "SELECT d.id FROM department d WHERE d.department_name IN ('NoSuchDepartment')",
+        "I": "SELECT CAST('1' AS SIGNED)"
+      }
     }
   },
   {
@@ -683,7 +700,10 @@
         "B": "binding_missing_column"
       },
       "feedback": {},
-      "references": {}
+      "references": {
+        "A": "SELECT d.id FROM department AS d WHERE d.department_name IN ('Engineering')",
+        "I": "SELECT CAST('1' AS SIGNED)"
+      }
     }
   },
   {
@@ -752,7 +772,10 @@
         "B": "binding_multiple_rows"
       },
       "feedback": {},
-      "references": {}
+      "references": {
+        "A": "SELECT d.id FROM department d ORDER BY d.id ASC",
+        "I": "SELECT CAST('1' AS SIGNED)"
+      }
     }
   },
   {
@@ -823,7 +846,9 @@
         "B": "binding_truncated_result"
       },
       "feedback": {},
-      "references": {}
+      "references": {
+        "I": "SELECT CAST('1' AS SIGNED)"
+      }
     }
   },
   {
@@ -1001,7 +1026,9 @@
           "source": "mysql"
         }
       },
-      "references": {}
+      "references": {
+        "I": "SELECT s.region, SUM(s.sales_amount) FROM sales AS s GROUP BY s.region"
+      }
     }
   },
   {
@@ -1070,7 +1097,10 @@
         "B": "binding_null_value"
       },
       "feedback": {},
-      "references": {}
+      "references": {
+        "A": "SELECT NULLIF(1, 1)",
+        "I": "SELECT CAST('1' AS SIGNED)"
+      }
     }
   },
   {
@@ -1129,7 +1159,9 @@
           "source": "validator"
         }
       },
-      "references": {}
+      "references": {
+        "I": "SELECT CAST('1' AS SIGNED)"
+      }
     }
   }
 ]

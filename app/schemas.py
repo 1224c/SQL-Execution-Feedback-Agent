@@ -35,6 +35,22 @@ FeedbackStage = Literal["validation", "connection", "session", "execution"]
 FeedbackSource = Literal["validator", "driver", "mysql", "client", "unknown"]
 
 
+class ExecutionIO(BaseModel):
+    driver_entered: bool = False
+    send_status: Literal["not_sent", "unknown", "sent", "server_confirmed"] = "not_sent"
+    session_id: int | None = None
+    cleanup: Literal["not_needed", "completed", "session_gone", "unconfirmed"] = "not_needed"
+    cleanup_time_ms: float = 0
+    client_timeout: bool = False
+    worker_pending: bool = False
+    cleanup_worker_pending: bool = False
+    internal_error_type: str | None = None
+
+    @property
+    def submitted(self) -> bool:
+        return self.send_status in {"sent", "server_confirmed"}
+
+
 class ExecutionResult(BaseModel):
     stage: FeedbackStage = "execution"
     source: FeedbackSource = "unknown"
@@ -46,6 +62,7 @@ class ExecutionResult(BaseModel):
     error_code: int | None = None
     error_type: ErrorType | None = None
     truncated: bool = False
+    io: ExecutionIO = Field(default_factory=ExecutionIO)
 
     @property
     def row_count(self) -> int | None:
@@ -63,6 +80,7 @@ class Feedback(BaseModel):
     row_count: int | None = None
     truncated: bool = False
     is_transient: bool = False
+    io: ExecutionIO = Field(default_factory=ExecutionIO)
 
 
 class RepairProposal(BaseModel):
@@ -110,6 +128,10 @@ class RunResult(BaseModel):
     final_status: Literal["success", "terminated"]
     termination_reason: str | None = None
     total_attempts: int
+    executor_calls: int = 0
+    driver_calls: int = 0
+    server_confirmed_count: int = 0
+    unknown_send_count: int = 0
     repair_count: int
     retry_count: int
     total_execution_time_ms: float

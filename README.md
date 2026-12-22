@@ -139,7 +139,7 @@ uv run python -m app.evaluation.scheduling_experiment --scheduler dag_parallel -
 uv run python -m app.evaluation.scheduling_experiment --scheduler dag_parallel --max-workers 2 --case-id E3-07 --repetitions 3
 ```
 
-单工作流输出包含参考拓扑顺序、调度提交顺序、执行器调用顺序、完成顺序和观测峰值。实验输出位于 `logs/experiment_4_stage_1/<实验ID>/`，汇总表记录策略对照，JSONL 保留每个节点的状态、时间和并发变化。`max_workers` 限制调度器管理的槽位。客户端返回超时后，底层驱动线程和服务端查询可能仍在收尾。
+单工作流输出包含参考拓扑顺序、调度提交顺序、执行器调用顺序、完成顺序和观测峰值。实验输出位于 `logs/experiment_4_stage_1/<实验ID>/`，汇总表记录策略对照，JSONL 保留每个节点的状态、时间和并发变化。`max_workers` 在每轮内约束目标 SQL 的在途数。客户端等待到期后单列收尾耗时，确认原查询已退出才复用容量。收尾未确认时，本轮停止接纳新 SQL。详见[调度架构](docs/scheduling_architecture.md)。
 
 [调度架构和字段定义](docs/scheduling_architecture.md) · [实验四第一阶段报告](docs/experiment_4_stage_1_report.md)
 
@@ -176,7 +176,7 @@ uv run python -m app.cli benchmark --strategies direct
 | `MAX_REPAIRS` | 3 | 每个任务允许的模型修正调用次数 |
 | `MAX_RETRIES` | 1 | 每个任务允许的暂时性错误重试次数 |
 | `MAX_TIMEOUT_RETRIES` | 0 | MySQL 3024 超时重试子限额，同时受 MAX_RETRIES 限制，且剩余预算需覆盖一次 SQL_TIMEOUT |
-| `SQL_TIMEOUT` | 5 秒 | 每次数据库执行的墙钟等待上限，服务端另设 SELECT 超时 |
+| `SQL_TIMEOUT` | 5 秒 | 每次数据库执行的墙钟等待预算，超时后最多再等待 2 秒确认收尾 |
 | `TASK_TIMEOUT` | 90 秒 | 整体任务等待预算，含执行、Schema 和模型调用 |
 | `LLM_TIMEOUT` | 60 秒 | 模型单次调用上限，进一步限制于剩余任务时间 |
 | `MAX_ROWS` | 1000 | 最多保留的结果行数，另外探测一行判断是否截断 |
@@ -238,7 +238,7 @@ run = agent.run(sql)
 
 ### 输出与指标
 
-- `logs/execution_traces.jsonl` 每行记录一个任务及其动作、错误、修正理由、耗时和已知 Token 用量。查询结果只记录摘要，CLI 单条执行会显示保留的行。SQL、任务描述及错误仍可能含业务信息，应限制日志访问。
+- `logs/execution_traces.jsonl` 每行记录一个任务及其动作、错误类别与原始码、耗时和已知 Token 用量。日志保存结果摘要。CLI 单条执行仍会显示实际查询行。
 - `logs/experiment_results.csv` 按实验 ID 和策略追加汇总，每次实验可通过同一 ID 与轨迹关联。
 - 执行成功率衡量查询能否完成，结果正确率衡量可评价任务是否匹配参考答案。修正成功率按成功修正数除以模型修正尝试数计算。其余列记录平均重试、平均修正、平均整体耗时、平均可计量 Token 用量和终止率。空白指标表示分母为零。详见[实验协议](docs/experiment_protocol.md)。
 

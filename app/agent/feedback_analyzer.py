@@ -47,5 +47,5 @@ def analyze(result: ExecutionResult) -> Feedback:
         status="success" if result.success else "failed", error_type=category,
         error_code=result.error_code, error_message=result.error_message,
         execution_time_ms=result.execution_time_ms, row_count=result.row_count,
-        truncated=result.truncated, is_transient=transient,
+        truncated=result.truncated, is_transient=transient, io=result.io,
     )

@@ -1,11 +1,15 @@
 from collections import Counter
+from decimal import Decimal
+from datetime import date
 from threading import Barrier, Event, Lock, current_thread
 
 import pytest
 
 from app.config import DatabaseConfig, RunConfig
 from app.database.sql_executor import SQLExecutor
-from app.schemas import ErrorType, ExecutionResult
+from app.evaluation.scheduling_experiment import check_schedule
+from app.evaluation.workflow_experiment import WorkflowCase, evaluate_case
+from app.schemas import ErrorType, ExecutionIO, ExecutionResult
 from app.utils.deadline import run_bounded
 from app.workflow.schedulers import DAGParallelScheduler, SerialScheduler, make_scheduler
 from app.workflow.schedulers.base import SchedulingError
@@ -25,8 +29,11 @@ def workflow(edges, bindings=None):
     return Workflow.model_validate({"workflow_id": "static-test", "tasks": tasks})
 
 
+RECEIVED = ExecutionIO(driver_entered=True, send_status="server_confirmed")
+
+
 def success(value=1):
-    return ExecutionResult(success=True, columns=["value"], rows=[(value,)])
+    return ExecutionResult(success=True, columns=["value"], rows=[(value,)], io=RECEIVED)
 
 
 class ControlledExecutor:
@@ -158,7 +165,7 @@ def test_multiple_failures_block_only_dependents_and_keep_all_blockers():
 
     def middle(_):
         failed_together.wait()
-        return ExecutionResult(success=False, source="mysql", error_code=1054)
+        return ExecutionResult(success=False, source="mysql", error_code=1054, io=RECEIVED)
 
     def independent(_):
         failed_together.wait()
@@ -166,7 +173,7 @@ def test_multiple_failures_block_only_dependents_and_keep_all_blockers():
 
     backend = ControlledExecutor({
         "B": middle, "X": independent,
-        "L": lambda _: ExecutionResult(success=False, source="mysql", error_code=1064),
+        "L": lambda _: ExecutionResult(success=False, source="mysql", error_code=1064, io=RECEIVED),
         "R": lambda _: ExecutionResult(success=False, stage="validation", source="validator",
                                        error_type=ErrorType.SAFETY_ERROR),
     })
@@ -294,3 +301,108 @@ def test_client_timeout_can_leave_a_background_thread_after_slot_is_released():
     finally:
         release.set()
     assert retired.wait(2)
+
+
+def assessment_case(graph, result, bindings=None):
+    return WorkflowCase.model_validate(dict(case_id="audit", description="timeline", workflow=graph, expected=dict(
+        status=result.final_status, states={key: task.state for key, task in result.task_results.items()},
+        planned_order=result.planned_order, actual_order=result.actual_order,
+        submitted_sql_count=result.submitted_sql_count, bindings=bindings or {},
+    )))
+
+
+def test_evaluator_rejects_reverse_chain_timing_with_unchanged_logical_states():
+    flow = workflow([("A", []), ("B", ["A"]), ("C", ["B"])])
+    baseline = run(flow, ControlledExecutor(), DAGParallelScheduler(4))
+    expected = assessment_case(flow, baseline)
+    assert check_schedule(expected, baseline) == (True, True)
+    altered = baseline.model_copy(deep=True)
+    altered.actual_order = altered.completion_order = ["C", "B", "A"]
+    original_tasks = baseline.task_results
+    for original, renamed in zip("ABC", "CBA"):
+        for field in ("started_ns", "finished_ns", "started_time", "finished_time"):
+            setattr(altered.task_results[renamed], field, getattr(original_tasks[original], field))
+    for event in altered.concurrency_events:
+        event.task_id = dict(zip("ABC", "CBA"))[event.task_id]
+    assert altered.state_transitions == baseline.state_transitions
+    assert check_schedule(expected, altered) == (False, True)
+
+
+@pytest.mark.parametrize("tamper", ["history", "blockers", "peak"])
+def test_evaluator_rejects_missing_blocked_trace_and_fabricated_peak(tamper):
+    flow = workflow([("A", []), ("B", ["A"]), ("I", [])])
+    baseline = run(flow, ControlledExecutor({"A": lambda _: ExecutionResult(success=False)}), DAGParallelScheduler(4))
+    expected = assessment_case(flow, baseline)
+    assert check_schedule(expected, baseline) == (True, True)
+    altered = baseline.model_copy(deep=True)
+    if tamper == "history":
+        altered.state_transitions = [event for event in altered.state_transitions if event.task_id != "B"]
+    elif tamper == "blockers":
+        altered.task_results["B"].blocked_by = []
+    else:
+        altered.peak_concurrency = 4
+    assert check_schedule(expected, altered) == (False, True)
+
+
+@pytest.mark.parametrize("scheduler", [SerialScheduler(), DAGParallelScheduler(1)])
+def test_independent_roots_share_eligibility_clock(scheduler):
+    flow = workflow([("A", []), ("B", [])])
+    result = run(flow, ControlledExecutor(), scheduler)
+    a, b = result.task_results.values()
+    assert a.dependency_ready_ns == b.dependency_ready_ns == result.roots_ready_ns
+    assert b.waiting_time_ms >= (a.finished_ns - result.roots_ready_ns) / 1e6
+
+
+@pytest.mark.parametrize(("value", "wanted", "passes"), [
+    (1, 1, True), (False, False, True), (True, 1, False),
+    (Decimal("1234567890123456.7890"), {"type": "decimal", "value": "1234567890123456.7890"}, True),
+    (date(2020, 2, 29), {"type": "date", "value": "2020-02-29"}, True),
+    ("a'\\中文 % :x", "a'\\中文 % :x", True),
+])
+def test_evaluator_uses_typed_native_bindings(value, wanted, passes):
+    flow = workflow([("A", []), ("B", ["A"])], {"B": {"x": "A"}})
+    backend = ControlledExecutor({"A": lambda _: success(value)})
+    result = run(flow, backend, SerialScheduler())
+    row, _ = evaluate_case(assessment_case(flow, result, {"B": {"x": wanted}}), result, backend, 1)
+    assert row["passed"] is passes and row["binding_total"] == 1
+
+
+def test_sixty_mixed_dags_preserve_isolation_and_cross_layer_progress():
+    flow = workflow([("A", []), ("C", ["A"]), ("B", ["A"]), ("D", ["B"]), ("J", ["C", "D"]), ("I", [])],
+                    {"B": {"x": "A"}, "C": {"x": "A"}, "D": {"x": "B"}, "J": {"x": "D", "y": "C"}})
+    results = []
+    for index in range(60):
+        slow_started, next_started = Event(), Event()
+
+        def slow(params):
+            assert params == {"x": index}
+            slow_started.set()
+            assert next_started.wait(2)
+            return success(index + 2)
+
+        def branch(params):
+            assert params == {"x": index} and slow_started.wait(2)
+            if index % 2:
+                next_started.set()
+                return ExecutionResult(success=False, source="mysql", error_code=1054, io=RECEIVED)
+            return success(index + 1)
+
+        def next_layer(params):
+            assert params == {"x": index + 1}
+            next_started.set()
+            return success(index + 3)
+
+        backend = ControlledExecutor({"A": lambda _: success(index), "B": branch, "C": slow, "D": next_layer})
+        result = run(flow, backend, DAGParallelScheduler(2))
+        assert check_schedule(assessment_case(flow, result), result) == (True, True)
+        assert result.peak_concurrency == 2 and result.task_results["I"].state == "SUCCESS"
+        assert Counter(key for key, _ in backend.calls) == Counter("ACBI" if index % 2 else "ACBDJI")
+        if index % 2:
+            assert result.task_results["D"].blocked_by == ["B"] and result.task_results["J"].blocked_by == ["D"]
+        else:
+            assert result.task_results["J"].params == {"x": index + 3, "y": index + 2}
+            assert overlap(result, "C", "D")
+        results.append(result)
+    assert len({result.run_id for result in results}) == 60
+    assert [result.task_results["B"].params["x"] for result in results] == list(range(60))
+    print("CONTROLLED_DAG_EVIDENCE runs=60 successful=30 selective_failures=30 peak=2")

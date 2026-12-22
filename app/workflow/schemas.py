@@ -55,6 +55,7 @@ class StateTransition(BaseModel):
     current: TaskState
     timestamp: datetime
     reason: str
+    monotonic_ns: int | None = None
 
 
 class ConcurrencyEvent(BaseModel):
@@ -63,6 +64,7 @@ class ConcurrencyEvent(BaseModel):
     timestamp: datetime
     elapsed_time_ms: float
     active_tasks: int
+    monotonic_ns: int | None = None
 
 
 class TaskResult(BaseModel):
@@ -75,6 +77,10 @@ class TaskResult(BaseModel):
     feedback: Feedback | None = None
     submitted: bool = False
     ready_time: datetime | None = None
+    dependency_ready_ns: int | None = None
+    submitted_ns: int | None = None
+    started_ns: int | None = None
+    finished_ns: int | None = None
     submitted_time: datetime | None = None
     started_time: datetime | None = None
     finished_time: datetime | None = None
@@ -94,6 +100,12 @@ class WorkflowRunResult(BaseModel):
     failed_tasks: int = 0
     blocked_tasks: int = 0
     executor_calls: int = 0
+    driver_calls: int = 0
+    server_confirmed_count: int = 0
+    unknown_send_count: int = 0
+    cleanup_time_ms: float = 0
+    origin_ns: int | None = None
+    roots_ready_ns: int | None = None
     submitted_sql_count: int = 0
     total_time_ms: float
     scheduling_strategy: str = "serial"
@@ -105,6 +117,7 @@ class WorkflowRunResult(BaseModel):
     actual_order: list[str] = Field(default_factory=list)
     completion_order: list[str] = Field(default_factory=list)
     dependency_graph: dict[str, list[str]]
+    input_tasks: list[tuple[str, list[str]]] = Field(default_factory=list)
     task_results: dict[str, TaskResult] = Field(default_factory=dict)
     state_transitions: list[StateTransition] = Field(default_factory=list)
     concurrency_events: list[ConcurrencyEvent] = Field(default_factory=list)

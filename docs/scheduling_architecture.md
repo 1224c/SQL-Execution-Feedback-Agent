@@ -26,9 +26,10 @@ flowchart TD
 | `schedulers/serial.py` | 按 Kahn 参考拓扑顺序在当前线程执行节点 |
 | `schedulers/dag_parallel.py` | 用输入位置最小堆选择 READY 节点，用线程池和 `FIRST_COMPLETED` 等待完成 |
 | `workflow_executor.py` | 每次验证整张图，创建运行上下文，处理状态、绑定、反馈及汇总 |
-| `state_manager.py` | 验证原有六种状态的转换，并输出带 UTC 时间的事件 |
-| `sql_executor.py` | 负责原有只读安全检查、数据库连接、服务端与客户端超时、原始结果 |
-| `evaluation/scheduling_experiment.py` | 审计状态和并发时间线，配对比较两种策略的节点结果 |
+| `state_manager.py` | 验证六种状态的转换，输出 UTC 时间和单调时间 |
+| `sql_executor.py`、`query_lifecycle.py` | 只读安全校验、会话初始化、目标 SQL 写入证据、截止与收尾 |
+| `evaluation/workflow_audit.py` | 将状态终态、提交、实际调用区间和结果发布时间逐边关联 |
+| `evaluation/scheduling_experiment.py` | 配对运行串行与并行策略，对照节点反馈、绑定与结果 |
 
 串行和并行策略通过 `ready`、`prepare`、`submitted`、`finished` 调用同一控制器。协调线程独占状态、结果字典、READY 堆和 Future 集合。工作线程只持有执行器、SQL、超时和独立参数副本，返回结果及时间。下一阶段可通过同一个接口接入其他就绪任务选择策略。
 
@@ -48,10 +49,12 @@ flowchart TD
 | `submission_order` | 协调线程将查询交给执行槽位的顺序 |
 | `actual_order`、`executor_calls` | 工作线程或串行线程进入 SQLExecutor 的顺序及次数 |
 | `completion_order` | SQLExecutor 调用返回或抛出异常的顺序 |
-| `submitted_sql_count` | 到达目标查询的驱动调用点的次数。通过此字段与反馈阶段共同识别实际发送证据 |
-| `ready_time`、`submitted_time`、`started_time`、`finished_time` | UTC 时间。绑定失败或依赖阻塞保留终态时间 |
-| `waiting_time_ms` | 从 READY 至进入执行器的单调时钟间隔，包含绑定准备 |
-| `execution_time_ms` | 执行器返回的单次耗时。未收到执行结果时记录调用区间或零 |
+| `driver_calls` | 进入目标 `cursor.execute` 的次数，包含驱动编码失败 |
+| `submitted_sql_count`、单 SQL 的 `total_attempts` | 驱动完整写出目标查询或随后得到目标查询响应的次数 |
+| `server_confirmed_count`、`unknown_send_count` | 收到目标查询响应的次数、写入开始但结果不确定的次数，均由执行器采集 |
+| `dependency_ready_ns`、`ready_time` | 满足依赖的单调时刻、调度器标记 READY 的 UTC 时间。两种策略的根节点各自共享本轮初始就绪时刻 |
+| `waiting_time_ms` | 从满足依赖至进入执行器的单调时钟间隔，包含排队和绑定准备 |
+| `execution_time_ms`、`execution.io.cleanup_time_ms` | 从执行器入口到获得结果或停止等待的耗时，以及随后进行的收尾耗时。调用时间线包含两段 |
 | `peak_concurrency` | 从实际执行器调用的开始与结束区间回放得到的峰值，相同时刻先处理结束 |
 | `concurrency_events` | 每次进入或离开执行器的 UTC 时间、单调偏移和实际活跃调用数 |
 | `total_time_ms` | 从工作流验证开始至调度汇总的墙钟间隔，参考查询和日志写入另计 |
@@ -60,7 +63,11 @@ flowchart TD
 
 每次目标 SQL 执行创建独立 SQLAlchemy 连接和 PyMySQL 游标，使用 `NullPool` 与只读事务。正常和异常路径均由原有上下文清理。线程池的生命周期限定在工作流调用内。参数绑定继续由数据库驱动处理，工作流沿用 SELECT 权限和原有只读校验。
 
-`max_workers` 限制当前工作流的未处理 Future 数及执行器调用重叠。原有 `run_bounded` 在客户端超时后返回反馈，底层线程依然可能等待驱动或服务端。受控事件测试复现了槽位释放后底层线程仍活跃的情况。真实 MySQL 服务端查询数和残余驱动线程数未纳入峰值指标。每个调用仍受原有网络和服务端超时约束。本阶段实验数据固定，各节点的独立事务没有全工作流一致性快照。
+`max_workers` 在每轮工作流内约束未处理 Future、执行器调用和可能占用服务器的目标 SQL。目标 SQL 在 PyMySQL 写入前检查截止。达到截止后，执行器关闭入场权限。已经进入写入的查询可能占用服务器，只有收到终结响应且底层关闭，或独立控制连接确认原会话消失，才允许后续节点使用该容量。控制连接核对服务器 UUID，使用同一数据库账户终止原会话，并轮询进程列表。MySQL 的 `KILL` 请求本身是异步的。 [MySQL KILL](https://dev.mysql.com/doc/refman/8.0/en/kill.html)
+
+收尾等待预算为 2 秒。确认失败记录 `unconfirmed`，后续待执行节点以 `database_capacity_unconfirmed` 终止，依赖失败的节点按原规则阻塞，已在途节点各自收尾。后台线程仍可能存活，`worker_pending` 记录返回时的状态。`peak_concurrency` 从外层调用区间计算。隔离专项使用 `PROCESSLIST` 采样目标查询在途数，并用 `mysql.general_log` 盘点服务器接收。控制连接、会话初始化和参考查询各自发生在目标 SQL 计数范围之外。 [MySQL PROCESSLIST](https://dev.mysql.com/doc/refman/8.0/en/show-processlist.html)
+
+不同工作流之间没有共享配额。各节点使用独立事务，工作流级一致性快照属于后续研究。
 
 ## 运行
 

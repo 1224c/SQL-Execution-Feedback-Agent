@@ -9,12 +9,24 @@ from app.agent.llm_client import LLMReply, MockLLM
 from app.agent.orchestrator import Orchestrator
 from app.agent.sql_repairer import SQLRepairer
 from app.config import RunConfig
-from app.schemas import Action, ExecutionResult, Strategy
+from app.schemas import Action, ExecutionIO, ExecutionResult, Strategy
 
 INITIAL = "SELECT employee_age FROM employee"
 FIXED = "SELECT age FROM employee"
-MISSING = ExecutionResult(success=False, error_code=1054, error_message="Unknown column employee_age")
-SUCCESS = ExecutionResult(success=True, columns=["age"], rows=[(28,)])
+RECEIVED = ExecutionIO(driver_entered=True, send_status="server_confirmed")
+MISSING = ExecutionResult(success=False, error_code=1054, error_message="Unknown column employee_age", io=RECEIVED)
+SUCCESS = ExecutionResult(success=True, columns=["age"], rows=[(28,)], io=RECEIVED)
+
+
+def test_single_sql_adapter_exception_is_structured_and_sanitized():
+    def broken(sql, timeout):
+        raise RuntimeError("secret-adapter-diagnostic")
+
+    outcome = Orchestrator(broken, RunConfig()).run("SELECT 1")
+    assert outcome.final_status == "terminated" and outcome.executor_calls == 1 and outcome.total_attempts == 0
+    assert outcome.attempts[0].feedback.io.internal_error_type == "RuntimeError"
+    assert outcome.attempts[0].feedback.source == "client"
+    assert "secret-adapter-diagnostic" not in outcome.model_dump_json()
 
 
 def reply(sql=FIXED, *, action="REPAIR", confidence=0.95, clarify=False):

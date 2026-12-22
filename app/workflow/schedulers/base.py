@@ -5,12 +5,19 @@ from time import monotonic_ns
 from typing import Protocol
 
 from app.schemas import ExecutionResult
+from app.workflow.schemas import ConcurrencyEvent, StateTransition
 
 Query = Callable[[], ExecutionResult]
 
 
 class SchedulingError(RuntimeError):
     """固定 DAG 的调度状态无法继续推进。"""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.state_transitions: list[StateTransition] = []
+        self.submission_order: list[str] = []
+        self.concurrency_events: list[ConcurrencyEvent] = []
 
 
 @dataclass(frozen=True)

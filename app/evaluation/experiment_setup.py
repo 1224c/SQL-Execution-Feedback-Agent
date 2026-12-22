@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import pymysql
 
@@ -20,7 +21,7 @@ from app.schemas import AttemptRecord
 
 
 @contextmanager
-def isolated_mysql() -> Iterator[DatabaseConfig]:
+def isolated_mysql(*, observer_password: str | None = None) -> Iterator[DatabaseConfig]:
     binary = shutil.which("mysqld")
     if not binary:
         raise SystemExit("请将 MySQL 8 的 bin 目录加入 PATH")
@@ -45,6 +46,16 @@ def isolated_mysql() -> Iterator[DatabaseConfig]:
             f"CREATE USER 'stopper'@'127.0.0.1' IDENTIFIED BY '{stop_password}';",
             "GRANT SHUTDOWN ON *.* TO 'stopper'@'127.0.0.1';",
         ])
+        if observer_password is not None:
+            if not observer_password.isascii() or not observer_password.isalnum():
+                raise ValueError("Observer password must be alphanumeric")
+            statements.extend([
+                f"CREATE USER 'observer'@'127.0.0.1' IDENTIFIED BY '{observer_password}';",
+                "GRANT PROCESS ON *.* TO 'observer'@'127.0.0.1';",
+                "GRANT SELECT ON mysql.general_log TO 'observer'@'127.0.0.1';",
+                "GRANT SELECT, UPDATE, LOCK TABLES ON sql_agent_db.* TO 'observer'@'127.0.0.1';",
+                "SET GLOBAL log_output = 'TABLE';", "SET GLOBAL general_log = ON;",
+            ])
         init.write_text("\n".join(statements) + "\n", encoding="utf-8")
         base = [binary, "--no-defaults", f"--datadir={root.as_posix()}/data",
                 f"--log-error={root.as_posix()}/server.log"]
@@ -88,6 +99,7 @@ class Scenario:
     stage: str = "execution"
     source: str = "mysql"
     reference: str | None = None
+    send_status: Literal["not_sent", "server_confirmed"] = "server_confirmed"
 
 
 def scenarios() -> list[Scenario]:
@@ -101,11 +113,13 @@ def scenarios() -> list[Scenario]:
         Scenario("table", cases["case_003"].initial_sql, "UNKNOWN_TABLE", 1146),
         Scenario("empty", cases["case_005"].initial_sql, "SUCCESS", rows=0),
         Scenario("timeout", f"SELECT SUM(e0.age + e9.age) FROM {joins}", "TIMEOUT", 3024),
-        Scenario("connection", "SELECT 1", "CONNECTION_ERROR", 2003, stage="connection", source="driver"),
+        Scenario("connection", "SELECT 1", "CONNECTION_ERROR", 2003, stage="connection", source="driver",
+                 send_status="not_sent"),
         Scenario("permission", "SELECT name FROM employee", "PERMISSION_ERROR", 1142),
         Scenario("semantic", cases["case_006"].initial_sql, "SUCCESS", rows=1,
                  reference=cases["case_006"].reference_sql),
-        Scenario("validation", "SELECT 1; SELECT 2", "SAFETY_ERROR", stage="validation", source="validator"),
+        Scenario("validation", "SELECT 1; SELECT 2", "SAFETY_ERROR", stage="validation", source="validator",
+                 send_status="not_sent"),
     ]
 
 
@@ -130,7 +144,8 @@ def matches_feedback(attempt: AttemptRecord, expected: Scenario) -> bool:
     return (
         feedback.error_type == expected.expected and feedback.error_code == expected.code
         and feedback.stage == expected.stage and feedback.source == expected.source
-        and attempt.submitted == (expected.stage == "execution")
+        and feedback.io.send_status == expected.send_status
+        and attempt.submitted == (expected.send_status == "server_confirmed")
     )
 
 

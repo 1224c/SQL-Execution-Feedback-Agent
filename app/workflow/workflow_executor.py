@@ -29,38 +29,54 @@ class WorkflowExecutor:
 
     def run(self, workflow: Workflow) -> WorkflowRunResult:
         started = monotonic_ns()
+        input_tasks = [(task.task_id, task.depends_on) for task in workflow.tasks]
         graph = {task.task_id: task.depends_on for task in workflow.tasks}
         try:
             order = topological_order(workflow)
         except InvalidWorkflow as exc:
             return WorkflowRunResult(
                 workflow_id=workflow.workflow_id, final_status=WorkflowStatus.INVALID,
-                total_tasks=len(workflow.tasks), dependency_graph=graph,
+                total_tasks=len(workflow.tasks), dependency_graph=graph, input_tasks=input_tasks, origin_ns=started,
                 total_time_ms=(monotonic_ns() - started) / 1e6, validation_error=str(exc),
                 scheduling_strategy=self.scheduler.name, max_workers=self.scheduler.max_workers,
             )
 
         context = _RunContext(workflow, order, self.executor, self.task_executors, self.config.sql_timeout)
-        self.scheduler.schedule(graph, order, context)
-        if set(context.states.states.values()) - TERMINAL:
-            raise SchedulingError("Scheduler returned with unfinished tasks")
-        if set(context.submission_order) != context.invocations.keys():
-            raise SchedulingError("Scheduler returned with unaccounted executor calls")
+        try:
+            self.scheduler.schedule(graph, order, context)
+            if set(context.states.states.values()) - TERMINAL:
+                raise SchedulingError("Scheduler returned with unfinished tasks")
+            if set(context.submission_order) != context.invocations.keys():
+                raise SchedulingError("Scheduler returned with unaccounted executor calls")
+            events = context.concurrency_events(started)
+            peak = max((event.active_tasks for event in events), default=0)
+            if peak > self.scheduler.max_workers:
+                raise SchedulingError("Scheduler exceeded its concurrency limit")
+        except Exception as exc:
+            error = exc if isinstance(exc, SchedulingError) else SchedulingError(f"Scheduling failed ({type(exc).__name__})")
+            error.state_transitions = context.states.history
+            error.submission_order = context.submission_order
+            error.concurrency_events = context.concurrency_events(started)
+            if error is exc:
+                raise
+            raise error from exc
         states = context.states.states.values()
         successful = sum(state == TaskState.SUCCESS for state in states)
         status = WorkflowStatus.FAILED
         if successful:
             status = WorkflowStatus.SUCCESS if successful == len(order) else WorkflowStatus.PARTIAL_FAILURE
 
-        events = context.concurrency_events(started)
-        peak = max((event.active_tasks for event in events), default=0)
-        if peak > self.scheduler.max_workers:
-            raise SchedulingError("Scheduler exceeded its concurrency limit")
+        io = [task.execution.io for task in context.records.values() if task.execution is not None]
         return WorkflowRunResult(
             workflow_id=workflow.workflow_id, final_status=status, total_tasks=len(order),
             successful_tasks=successful, failed_tasks=sum(state == TaskState.FAILED for state in states),
             blocked_tasks=sum(state == TaskState.BLOCKED for state in states),
             executor_calls=len(context.invocations),
+            driver_calls=sum(item.driver_entered for item in io),
+            server_confirmed_count=sum(item.send_status == "server_confirmed" for item in io),
+            unknown_send_count=sum(item.send_status == "unknown" for item in io),
+            cleanup_time_ms=sum(item.cleanup_time_ms for item in io),
+            origin_ns=started, roots_ready_ns=context.roots_ready_ns, input_tasks=input_tasks,
             submitted_sql_count=sum(item.submitted for item in context.records.values()),
             total_time_ms=(monotonic_ns() - started) / 1e6,
             scheduling_strategy=self.scheduler.name, max_workers=self.scheduler.max_workers, peak_concurrency=peak,
@@ -89,13 +105,17 @@ class _RunContext:
         self.task_executors = task_executors
         self.timeout = timeout
         self.upstream: dict[str, ExecutionResult] = {}
-        self.ready_ns: dict[str, int] = {}
+        self.roots_ready_ns = monotonic_ns()
+        self.published_ns: dict[str, int] = {}
+        self.capacity_unconfirmed = False
         self.submission_order: list[str] = []
         self.invocations: dict[str, Invocation] = {}
 
     def _transition(self, task_id: str, state: TaskState, reason: str) -> datetime:
         event = self.states.transition(task_id, state, reason)
         self.records[task_id].state = state
+        if state == TaskState.SUCCESS:
+            self.published_ns[task_id] = event.monotonic_ns
         return event.timestamp
 
     def ready(self, task_id: str) -> bool:
@@ -109,7 +129,9 @@ class _RunContext:
             record.failure_reason = "upstream_not_successful"
             record.finished_time = self._transition(task_id, TaskState.BLOCKED, record.failure_reason)
             return False
-        self.ready_ns[task_id] = monotonic_ns()
+        record.dependency_ready_ns = max(
+            (self.published_ns[parent] for parent in task.depends_on), default=self.roots_ready_ns,
+        )
         record.ready_time = self._transition(task_id, TaskState.READY, "dependencies_satisfied")
         return True
 
@@ -117,6 +139,10 @@ class _RunContext:
         task = self.tasks[task_id]
         record = self.records[task_id]
         self._transition(task_id, TaskState.RUNNING, "preparing_query")
+        if self.capacity_unconfirmed:
+            record.failure_reason = "database_capacity_unconfirmed"
+            record.finished_time = self._transition(task_id, TaskState.FAILED, record.failure_reason)
+            return None
         try:
             record.params = resolve_parameters(task, self.upstream)
         except BindingError as exc:
@@ -138,6 +164,7 @@ class _RunContext:
         if record.state != TaskState.RUNNING or record.submitted_time is not None:
             raise SchedulingError(f"Invalid executor submission: {task_id}")
         record.submitted_time = datetime.now(timezone.utc)
+        record.submitted_ns = monotonic_ns()
         self.submission_order.append(task_id)
 
     def finished(self, task_id: str, invocation: Invocation) -> None:
@@ -147,7 +174,9 @@ class _RunContext:
         self.invocations[task_id] = invocation
         record.started_time = invocation.started_at
         record.finished_time = invocation.finished_at
-        record.waiting_time_ms = (invocation.started_ns - self.ready_ns[task_id]) / 1e6
+        record.started_ns = invocation.started_ns
+        record.finished_ns = invocation.finished_ns
+        record.waiting_time_ms = (invocation.started_ns - record.dependency_ready_ns) / 1e6
         result = invocation.result
         if result is None:
             record.failure_reason = "executor_internal_error"
@@ -157,9 +186,16 @@ class _RunContext:
             return
 
         record.execution = result
-        record.feedback = analyze(result)
-        record.submitted = result.stage == "execution"
+        record.submitted = result.io.submitted
         record.execution_time_ms = result.execution_time_ms
+        if result.io.cleanup == "unconfirmed":
+            self.capacity_unconfirmed = True
+        if result.io.internal_error_type:
+            record.failure_reason = "executor_internal_error"
+            record.failure_detail = result.io.internal_error_type
+            self._transition(task_id, TaskState.FAILED, record.failure_reason)
+            return
+        record.feedback = analyze(result)
         if result.success:
             self.upstream[task_id] = result
             self._transition(task_id, TaskState.SUCCESS, "sql_succeeded")
@@ -184,5 +220,6 @@ class _RunContext:
             events.append(ConcurrencyEvent(
                 task_id=key, phase="started" if delta > 0 else "finished",
                 timestamp=timestamp, elapsed_time_ms=(instant - origin_ns) / 1e6, active_tasks=active,
+                monotonic_ns=instant,
             ))
         return events

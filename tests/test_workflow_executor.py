@@ -1,8 +1,9 @@
 import json
 
 from app.config import RunConfig
+from app.cli import main
 from app.evaluation.workflow_experiment import dependency_compliance, evaluate_case, summarize, WorkflowCase
-from app.schemas import ExecutionResult
+from app.schemas import ExecutionIO, ExecutionResult
 from app.utils.logger import ExperimentLogger
 from app.workflow.schemas import Workflow, WorkflowStatus
 from app.workflow.workflow_executor import WorkflowExecutor
@@ -22,8 +23,38 @@ def workflow(tasks):
     return Workflow.model_validate({"workflow_id": "unit", "tasks": tasks})
 
 
+RECEIVED = ExecutionIO(driver_entered=True, send_status="server_confirmed")
+
+
 def success(value=1):
-    return ExecutionResult(success=True, columns=["value"], rows=[(value,)])
+    return ExecutionResult(success=True, columns=["value"], rows=[(value,)], io=RECEIVED)
+
+
+def test_cli_audits_invalid_input_without_recording_raw_payload(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    input_path = tmp_path / "workflow.json"
+    input_path.write_text('{"workflow_id":"x","tasks":[{"task_id":"unsafe-payload"}]}', encoding="utf-8")
+    assert main(["workflow-run", "--file", str(input_path)]) == 2
+    raw = (tmp_path / "workflow_error_events.jsonl").read_text(encoding="utf-8")
+    event = json.loads(raw)
+    assert event["event"] == "workflow_input_error" and event["error_type"] == "ValidationError"
+    assert len(event["input_sha256"]) == 64 and "unsafe-payload" not in raw
+
+
+def test_shared_trace_retains_types_and_omits_sensitive_values(tmp_path):
+    secret = "unknown-sensitive-text"
+    flow = workflow([{"task_id": "A", "sql": "SELECT 'unknown-sensitive-text'"},
+                     {"task_id": "B", "sql": "SELECT :x", "depends_on": ["A"],
+                      "bindings": {"x": {"source_task": "A", "column": "value"}}}])
+    backend = StubExecutor({flow.tasks[0].sql: success(secret), "SELECT :x": ExecutionResult(
+        success=False, source="mysql", error_code=1064, error_message=secret, io=RECEIVED,
+    )})
+    result = WorkflowExecutor(backend, RunConfig()).run(flow)
+    ExperimentLogger(tmp_path).log_workflow(result, {})
+    raw = (tmp_path / "workflow_traces.jsonl").read_text(encoding="utf-8")
+    assert secret not in raw
+    tasks = json.loads(raw)["task_results"]
+    assert tasks["B"]["parameter_types"] == {"x": "str"} and tasks["B"]["feedback"]["error_code"] == 1064
 
 
 def test_fanout_with_bound_values_and_per_run_state():
@@ -59,7 +90,8 @@ def test_middle_failure_blocks_only_descendants():
     ])
     backend = StubExecutor({
         "SELECT 1": success(), "SELECT 2": success(),
-        "SELECT broken": ExecutionResult(success=False, source="mysql", error_code=1054, error_message="Unknown column"),
+        "SELECT broken": ExecutionResult(success=False, source="mysql", error_code=1054,
+                                         error_message="Unknown column", io=RECEIVED),
     })
     outcome = WorkflowExecutor(backend, RunConfig()).run(graph)
     assert outcome.final_status == WorkflowStatus.PARTIAL_FAILURE

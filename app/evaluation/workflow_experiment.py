@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import platform
 import subprocess
+import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,14 +11,16 @@ from statistics import fmean
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 from app.config import DatabaseConfig, RunConfig
 from app.database.connection import check_database
 from app.database.sql_executor import SQLExecutor
 from app.database.sql_validator import validate_sql
+from app.evaluation.binding_expectations import expected_scalar, same_scalar
 from app.evaluation.experiment_setup import experiment_executors, isolated_mysql
 from app.evaluation.result_comparator import ResultComparator
+from app.evaluation.workflow_audit import audit_timeline
 from app.schemas import ErrorType, ExecutionResult, FeedbackSource, FeedbackStage
 from app.utils.logger import ExperimentLogger
 from app.utils.serializer import json_text
@@ -50,6 +53,14 @@ class ExpectedWorkflow(BaseModel):
     feedback: dict[str, ExpectedFeedback] = Field(default_factory=dict)
     references: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("bindings")
+    @classmethod
+    def validate_bindings(cls, values):
+        for parameters in values.values():
+            for value in parameters.values():
+                expected_scalar(value)
+        return values
+
 
 class WorkflowCase(BaseModel):
     case_id: str
@@ -60,29 +71,13 @@ class WorkflowCase(BaseModel):
 
 
 def dependency_compliance(workflow: Workflow, run: WorkflowRunResult) -> bool | None:
-    if run.final_status == WorkflowStatus.INVALID:
-        return None
-    dependencies = {task.task_id: set(task.depends_on) for task in workflow.tasks}
-    successful: set[str] = set()
-    started = []
-    for event in run.state_transitions:
-        if event.current == TaskState.RUNNING:
-            if not dependencies[event.task_id] <= successful:
-                return False
-            started.append(event.task_id)
-        elif event.current == TaskState.SUCCESS:
-            successful.add(event.task_id)
-    observed = set(run.actual_order)
-    return (
-        len(observed) == len(run.actual_order) == run.executor_calls
-        and run.actual_order == [task_id for task_id in started if task_id in observed]
-        and all(run.task_results[task_id].state in {TaskState.SUCCESS, TaskState.FAILED} for task_id in observed)
-        and run.submitted_sql_count == sum(task.submitted for task in run.task_results.values())
-    )
+    return audit_timeline(workflow, run)
 
 
 def check_serial_schedule(case: WorkflowCase, run: WorkflowRunResult) -> tuple[bool | None, bool]:
-    return dependency_compliance(case.workflow, run), run.actual_order == case.expected.actual_order
+    return dependency_compliance(case.workflow, run), all(
+        order == case.expected.actual_order for order in (run.actual_order, run.submission_order, run.completion_order)
+    )
 
 
 def evaluate_case(
@@ -102,10 +97,12 @@ def evaluate_case(
     for task_id in observed_params.keys() | expected.bindings.keys():
         received = observed_params.get(task_id, {})
         predicted = expected.bindings.get(task_id, {})
-        binding_matches += sum(name in received and received[name] == value for name, value in predicted.items())
+        binding_matches += sum(name in received and same_scalar(received[name], expected_scalar(value))
+                               for name, value in predicted.items())
         binding_total += len(received.keys() | predicted.keys())
 
     references = {}
+    comparison_evidence = {}
     comparator = ResultComparator()
     for task_id, sql in expected.references.items():
         parsed = validate_sql(sql, reference_executor.config.name)
@@ -114,7 +111,15 @@ def evaluate_case(
         reference = reference_executor.execute(sql, timeout)
         task = run.task_results.get(task_id)
         result = task.execution if task and task.execution is not None else ExecutionResult(success=False)
-        references[task_id] = comparator.compare(result, reference, ordered=bool(parsed.expression.args.get("order")))
+        ordered = bool(parsed.expression.args.get("order"))
+        evaluation = comparator.compare(result, reference, ordered=ordered)
+        references[task_id] = evaluation
+        comparison_evidence[task_id] = dict(
+            correct=evaluation.correct, reason=evaluation.reason, ordered=ordered,
+            actual_rows=result.row_count, reference_rows=reference.row_count,
+            actual_columns=len(result.columns), reference_columns=len(reference.columns),
+            reference_sha256=hashlib.sha256(sql.encode()).hexdigest(),
+        )
 
     comparison = [value.correct for value in references.values() if value.correct is not None]
     reference_correct = all(comparison) if comparison else None
@@ -131,16 +136,19 @@ def evaluate_case(
         prediction = wanted.model_dump()
         feedback_correct &= observed is not None and observed.model_dump(include=set(prediction)) == prediction
 
-    passed = (
-        validation_correct and run.final_status == expected.status and actual == expected.states
-        and compliant is not False and propagation_correct is not False and binding_matches == binding_total
-        and len(comparison) == len(references) and all(comparison)
-        and reasons_correct and feedback_correct and run.planned_order == expected.planned_order
-        and order_correct and run.submitted_sql_count == expected.submitted_sql_count
-    )
+    checks = dict(validation=validation_correct, status=run.final_status == expected.status,
+                  states=actual == expected.states, dependency=compliant is not False,
+                  propagation=propagation_correct is not False, bindings=binding_matches == binding_total,
+                  references=len(comparison) == len(references) and all(comparison),
+                  failure_reasons=reasons_correct, feedback=feedback_correct,
+                  planned_order=run.planned_order == expected.planned_order, actual_order=order_correct,
+                  submitted_sql_count=run.submitted_sql_count == expected.submitted_sql_count)
+    failed_checks = [name for name, valid in checks.items() if not valid]
     row = dict(
         case_id=case.case_id, workflow_id=run.workflow_id, run_id=run.run_id,
         expected_status=expected.status, actual_status=run.final_status,
+        expected_planned_order=expected.planned_order, expected_actual_order=expected.actual_order,
+        expected_submitted_sql_count=expected.submitted_sql_count,
         expected_task_states=expected.states, actual_task_states=actual,
         expected_blocked_tasks=sorted(expected_blocked), actual_blocked_tasks=sorted(actual_blocked),
         dependency_compliance=compliant, binding_correct=binding_matches == binding_total if binding_total else None,
@@ -150,7 +158,10 @@ def evaluate_case(
         correct_results=sum(comparison), evaluable_results=len(comparison),
         total_tasks=run.total_tasks, successful_tasks=run.successful_tasks, failed_tasks=run.failed_tasks,
         blocked_tasks=run.blocked_tasks, submitted_sql_count=run.submitted_sql_count, executor_calls=run.executor_calls,
-        total_time_ms=run.total_time_ms, passed=passed,
+        driver_calls=run.driver_calls, server_confirmed_count=run.server_confirmed_count,
+        unknown_send_count=run.unknown_send_count, cleanup_time_ms=run.cleanup_time_ms,
+        reference_count=len(references), comparison_evidence=comparison_evidence, failed_checks=failed_checks,
+        total_time_ms=run.total_time_ms, passed=not failed_checks,
     )
     return row, references
 
@@ -182,6 +193,12 @@ def summarize(rows: list[dict]) -> dict:
         "average_workflow_latency_ms": fmean(row["total_time_ms"] for row in valid) if valid else None,
         "blocked_task_count": sum(row["blocked_tasks"] for row in rows),
         "submitted_sql_count": sum(row["submitted_sql_count"] for row in rows),
+        **{key: sum(row[key] for row in rows) for key in (
+            "executor_calls", "driver_calls", "server_confirmed_count", "unknown_send_count",
+            "reference_count", "evaluable_results", "binding_total", "state_total",
+        )},
+        "dependency_cases": sum(row["dependency_compliance"] is not None for row in rows),
+        "propagation_cases": sum(row["propagation_correct"] is not None for row in rows),
     }
 
 
@@ -193,6 +210,15 @@ def git_value(*args: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def invocation_metadata() -> dict:
+    status = git_value("status", "--porcelain")
+    lock = Path("uv.lock")
+    return {"argv": sys.orig_argv, "python_executable": sys.executable,
+            "git_branch": git_value("branch", "--show-current"),
+            "git_worktree_dirty": bool(status) if status is not None else None,
+            "dependency_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest() if lock.exists() else None}
+
+
 def run_experiment(
     db: DatabaseConfig, cases: list[WorkflowCase], repetitions: int, benchmark_bytes: bytes,
     *, output_dir: Path = Path("logs/experiment_3"),
@@ -202,6 +228,7 @@ def run_experiment(
     logger = ExperimentLogger(output_dir / experiment_id, (db.password.get_secret_value(),))
     git_status = git_value("status", "--porcelain")
     logger.write_json("experiment_metadata.json", {
+        **invocation_metadata(),
         "experiment_id": experiment_id, "started_at": datetime.now(timezone.utc),
         "python_version": platform.python_version(), "mysql_version": check_database(db),
         "git_commit": git_value("rev-parse", "HEAD"), "git_dirty": bool(git_status) if git_status is not None else None,
@@ -231,6 +258,8 @@ def run_experiment(
                 logger.log_workflow(run, {
                     "experiment_id": experiment_id, "case_id": case.case_id, "repetition": repetition,
                     "executor_overrides": case.executor_overrides, "passed": row["passed"],
+                    "comparison_evidence": row["comparison_evidence"], "failed_checks": row["failed_checks"],
+                    "expected_actual_order": case.expected.actual_order, "expected_planned_order": case.expected.planned_order,
                 })
                 for task_id, task in run.task_results.items():
                     feedback = task.feedback
@@ -239,7 +268,8 @@ def run_experiment(
                         experiment_id=experiment_id, case_id=case.case_id, workflow_id=run.workflow_id,
                         run_id=run.run_id, repetition=repetition, task_id=task_id, state=task.state,
                         expected_state=case.expected.states.get(task_id), depends_on=task.depends_on,
-                        bound_parameters=task.params, submitted=task.submitted,
+                        bound_parameters={name: type(value).__name__ for name, value in task.params.items()},
+                        submitted=task.submitted,
                         execution_time_ms=task.execution_time_ms, blocked_by=task.blocked_by,
                         failure_reason=task.failure_reason, error_code=feedback.error_code if feedback else None,
                         error_type=feedback.error_type if feedback else None,

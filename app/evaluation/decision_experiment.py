@@ -1,7 +1,9 @@
 """实验二：用真实反馈核对规则决策和实际行动序列。"""
 import json
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from platform import python_version
 from uuid import uuid4
 
 from app.agent.llm_client import LLMReply, MockLLM
@@ -12,6 +14,7 @@ from app.database.connection import check_database
 from app.database.schema_reader import SchemaReader
 from app.database.sql_executor import SQLExecutor
 from app.evaluation.experiment_setup import Scenario, experiment_executors, matches_feedback, run_cli, scenarios
+from app.evaluation.workflow_experiment import git_value, invocation_metadata
 from app.schemas import Action, Strategy
 from app.utils.logger import ExperimentLogger
 
@@ -111,6 +114,13 @@ def run_experiment(db: DatabaseConfig, repetitions: int) -> bool:
     print(f"MySQL {version}   {logger.directory}", flush=True)
     rows = []
     cases = tuple(trials())
+    logger.write_json("experiment_metadata.json", {
+        **invocation_metadata(), "experiment_id": experiment_id, "git_commit": git_value("rev-parse", "HEAD"),
+        "mysql_version": version, "python_version": python_version(), "repetitions": repetitions,
+        "benchmark_sha256": sha256(Path("data/benchmark.json").read_bytes()).hexdigest(),
+        "database_init_sha256": sha256(Path("data/init_demo.sql").read_bytes()).hexdigest(),
+        "case_ids": [trial.name for trial in cases], "repair_backend": "mock",
+    })
     with experiment_executors(db, RunConfig().max_rows) as (regular, special):
         for repetition in range(1, repetitions + 1):
             for trial in cases:
@@ -129,9 +139,12 @@ def run_experiment(db: DatabaseConfig, repetitions: int) -> bool:
                     reasons=" -> ".join(item.decision_reason for item in run.attempts),
                     retries=run.retry_count, repairs=run.repair_count, submitted_count=run.total_attempts,
                     final_status=run.final_status, passed=passed, run_id=run.run_id,
+                    executor_calls=run.executor_calls, driver_calls=run.driver_calls,
+                    server_confirmed_count=run.server_confirmed_count, unknown_send_count=run.unknown_send_count,
                 ))
                 print(repetition, trial.name, actual, "PASS" if passed else "FAIL", flush=True)
     logger.log_summary(rows)
+    logger.write_json("experiment_summary.json", {"cases_run": len(rows), "cases_passed": sum(row["passed"] for row in rows)})
     print(f"{sum(row['passed'] for row in rows)}/{len(rows)} passed")
     return all(row["passed"] for row in rows)
 

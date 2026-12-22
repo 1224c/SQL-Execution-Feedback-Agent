@@ -24,7 +24,11 @@ class ExperimentLogger:
         return value
 
     def log_run(self, run: RunResult, context: dict) -> None:
-        trace = run.model_dump(exclude={"result"})
+        trace = run.model_dump(exclude={
+            "result": True, "initial_sql": True, "final_sql": True, "task_description": True,
+            "attempts": {"__all__": {"sql": True, "repair_proposal": True, "repair_error": True,
+                                     "feedback": {"error_message"}}},
+        })
         if run.result is not None:
             trace["result_summary"] = {
                 "columns": run.result.columns, "row_count": run.result.row_count,
@@ -35,10 +39,18 @@ class ExperimentLogger:
         self.append_trace("execution_traces.jsonl", trace)
 
     def log_workflow(self, run: WorkflowRunResult, context: dict) -> None:
-        trace = run.model_dump(exclude={"task_results": {"__all__": {"execution": {"rows"}}}})
+        trace = run.model_dump(exclude={"task_results": {"__all__": {
+            "sql": True, "params": True, "execution": {"rows", "error_message"}, "feedback": {"error_message"},
+        }}})
         for task_id, task in run.task_results.items():
+            entry = trace["task_results"][task_id]
+            entry["parameter_types"] = {name: type(value).__name__ for name, value in task.params.items()}
             if task.execution is not None:
-                trace["task_results"][task_id]["execution"]["row_count"] = task.execution.row_count
+                entry["execution"]["row_count"] = task.execution.row_count
+                entry["execution"]["column_value_types"] = [
+                    sorted({type(row[index]).__name__ for row in task.execution.rows})
+                    for index in range(len(task.execution.columns))
+                ]
         trace["context"] = context
         self.append_trace("workflow_traces.jsonl", trace)
 

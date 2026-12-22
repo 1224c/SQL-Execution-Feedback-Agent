@@ -1,5 +1,6 @@
 from collections.abc import Iterable
 from datetime import datetime, timezone
+from time import monotonic_ns
 
 from app.workflow.schemas import StateTransition, TaskState
 
@@ -18,7 +19,7 @@ class StateManager:
             self.states[task_id] = TaskState.PENDING
             self.history.append(StateTransition(
                 task_id=task_id, previous=None, current=TaskState.PENDING,
-                timestamp=datetime.now(timezone.utc), reason="workflow_initialized",
+                timestamp=datetime.now(timezone.utc), reason="workflow_initialized", monotonic_ns=monotonic_ns(),
             ))
 
     def transition(self, task_id: str, target: TaskState, reason: str) -> StateTransition:
@@ -28,7 +29,7 @@ class StateManager:
         self.states[task_id] = target
         event = StateTransition(
             task_id=task_id, previous=previous, current=target,
-            timestamp=datetime.now(timezone.utc), reason=reason,
+            timestamp=datetime.now(timezone.utc), reason=reason, monotonic_ns=monotonic_ns(),
         )
         self.history.append(event)
         return event

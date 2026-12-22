@@ -12,16 +12,17 @@ from app.config import DatabaseConfig, RunConfig
 from app.database.connection import check_database
 from app.database.sql_executor import SQLExecutor
 from app.database.sql_validator import validate_sql
+from app.evaluation.binding_expectations import same_scalar
 from app.evaluation.experiment_setup import experiment_executors, isolated_mysql
 from app.evaluation.result_comparator import ResultComparator
-from app.evaluation.workflow_experiment import WorkflowCase, evaluate_case, git_value, summarize
+from app.evaluation.workflow_experiment import WorkflowCase, evaluate_case, git_value, invocation_metadata, summarize
 from app.utils.logger import ExperimentLogger
 from app.utils.serializer import json_text
 from app.workflow.schedulers import SCHEDULER_NAMES, SerialScheduler, make_scheduler
 from app.workflow.schedulers.base import Scheduler
 from app.workflow.schemas import TaskState, WorkflowRunResult, WorkflowStatus
-from app.workflow.state_manager import ALLOWED_TRANSITIONS
-from app.workflow.workflow_executor import TERMINAL, WorkflowExecutor
+from app.evaluation.workflow_audit import audit_timeline
+from app.workflow.workflow_executor import WorkflowExecutor
 
 
 def check_schedule(case: WorkflowCase, run: WorkflowRunResult) -> tuple[bool | None, bool]:
@@ -29,66 +30,11 @@ def check_schedule(case: WorkflowCase, run: WorkflowRunResult) -> tuple[bool | N
     orders = (run.submission_order, run.actual_order, run.completion_order)
     matching = all(len(order) == len(expected) and set(order) == set(expected) for order in orders)
     if run.final_status == WorkflowStatus.INVALID:
-        empty = not (
-            run.executor_calls or run.submitted_sql_count or run.concurrency_events or run.peak_concurrency
-            or run.state_transitions or run.task_results
-        )
-        return None, matching and empty
+        return None, matching and audit_timeline(case.workflow, run) is None
 
     if run.scheduling_strategy == "serial":
         matching &= all(order == expected for order in orders)
-    graph = {task.task_id: task.depends_on for task in case.workflow.tasks}
-    states: dict[str, TaskState] = {}
-    for event in run.state_transitions:
-        previous = states.get(event.task_id)
-        allowed = {TaskState.PENDING} if previous is None else ALLOWED_TRANSITIONS.get(previous, ())
-        if event.task_id not in graph or event.previous != previous or event.current not in allowed:
-            return False, matching
-        if event.current in {TaskState.READY, TaskState.RUNNING, TaskState.BLOCKED}:
-            dependencies = graph[event.task_id]
-            if any(states.get(parent) not in TERMINAL for parent in dependencies):
-                return False, matching
-            blockers = [parent for parent in dependencies if states[parent] != TaskState.SUCCESS]
-            expected_blockers = run.task_results[event.task_id].blocked_by
-            if event.current == TaskState.BLOCKED:
-                if not blockers or blockers != expected_blockers:
-                    return False, matching
-            elif blockers:
-                return False, matching
-        states[event.task_id] = event.current
-
-    active: set[str] = set()
-    starts = []
-    finishes = []
-    peak = 0
-    last_time = -1.0
-    for event in run.concurrency_events:
-        if event.elapsed_time_ms < last_time:
-            return False, matching
-        last_time = event.elapsed_time_ms
-        if event.phase == "started":
-            if event.task_id in active:
-                return False, matching
-            active.add(event.task_id)
-            starts.append(event.task_id)
-        else:
-            if event.task_id not in active:
-                return False, matching
-            active.remove(event.task_id)
-            finishes.append(event.task_id)
-        peak = max(peak, len(active))
-        if event.active_tasks != len(active) or peak > run.max_workers:
-            return False, matching
-
-    compliant = (
-        states == {task_id: task.state for task_id, task in run.task_results.items()}
-        and states.keys() == graph.keys() and all(state in TERMINAL for state in states.values())
-        and not active and starts == run.actual_order and finishes == run.completion_order
-        and run.peak_concurrency == peak and run.executor_calls == len(starts)
-        and all(states[task_id] != TaskState.BLOCKED for task_id in starts)
-        and run.submitted_sql_count == sum(task.submitted for task in run.task_results.values())
-    )
-    return compliant, matching
+    return audit_timeline(case.workflow, run), matching
 
 
 def compare_runs(serial: WorkflowRunResult, parallel: WorkflowRunResult) -> list[str]:
@@ -101,8 +47,11 @@ def compare_runs(serial: WorkflowRunResult, parallel: WorkflowRunResult) -> list
     comparator = ResultComparator()
     for task_id, left in serial.task_results.items():
         right = parallel.task_results[task_id]
-        if (left.state, left.params, left.blocked_by, left.failure_reason, left.submitted) != (
-            right.state, right.params, right.blocked_by, right.failure_reason, right.submitted,
+        same_params = left.params.keys() == right.params.keys() and all(
+            same_scalar(value, right.params[name]) for name, value in left.params.items()
+        )
+        if not same_params or (left.state, left.blocked_by, left.failure_reason, left.submitted) != (
+            right.state, right.blocked_by, right.failure_reason, right.submitted,
         ):
             differences.append(task_id + ":state_or_binding")
             continue
@@ -133,6 +82,7 @@ def run_experiment(
     logger = ExperimentLogger(output_dir / experiment_id, (db.password.get_secret_value(),))
     git_status = git_value("status", "--porcelain", "-uno")
     logger.write_json("experiment_metadata.json", {
+        **invocation_metadata(),
         "experiment_id": experiment_id, "started_at": datetime.now(timezone.utc),
         "python_version": platform.python_version(), "mysql_version": check_database(db),
         "git_commit": git_value("rev-parse", "HEAD"), "git_tracked_dirty": bool(git_status) if git_status is not None else None,
@@ -165,6 +115,8 @@ def run_experiment(
                 for run in by_strategy.values():
                     row, _ = evaluate_case(case, run, regular, config.sql_timeout, check_schedule=check_schedule)
                     row["passed"] &= not different
+                    if different:
+                        row["failed_checks"].append("paired_equivalence")
                     row.update(
                         experiment_id=experiment_id, repetition=repetition,
                         scheduling_strategy=run.scheduling_strategy, max_workers=run.max_workers,
@@ -177,6 +129,8 @@ def run_experiment(
                     logger.log_workflow(run, {
                         "experiment_id": experiment_id, "case_id": case.case_id, "repetition": repetition,
                         "passed": row["passed"], "paired_differences": different,
+                        "failed_checks": row["failed_checks"], "comparison_evidence": row["comparison_evidence"],
+                        "expected_actual_order": case.expected.actual_order, "expected_planned_order": case.expected.planned_order,
                     })
                     print(repetition, case.case_id, run.scheduling_strategy,
                           f"peak={run.peak_concurrency}", "PASS" if row["passed"] else "FAIL", flush=True)

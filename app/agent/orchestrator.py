@@ -7,7 +7,7 @@ from app.agent.sql_repairer import SQLRepairer
 from app.config import RunConfig
 from app.database.connection import describe_error
 from app.database.sql_validator import validate_sql
-from app.schemas import Action, AttemptRecord, ErrorType, ExecutionResult, RunResult, Strategy
+from app.schemas import Action, AttemptRecord, ErrorType, ExecutionIO, ExecutionResult, RunResult, Strategy
 
 
 class Orchestrator:
@@ -35,7 +35,7 @@ class Orchestrator:
         reason = "task_budget_exhausted"
         attempts: list[AttemptRecord] = []
         seen: set[str] = set()
-        repair_count = retry_count = timeout_retries = 0
+        repair_count = retry_count = timeout_retries = executor_calls = 0
         track_repair_sql = (
             strategy == Strategy.FEEDBACK_REPAIR and self.config.repair_enabled and self.repairer is not None
         )
@@ -53,7 +53,14 @@ class Orchestrator:
                     retry_count += 1
                     if attempts[-1].feedback.error_type == ErrorType.TIMEOUT:
                         timeout_retries += 1
-                result = self.execute(current_sql, min(self.config.sql_timeout, remaining))
+                executor_calls += 1
+                try:
+                    result = self.execute(current_sql, min(self.config.sql_timeout, remaining))
+                except Exception as exc:
+                    result = ExecutionResult(
+                        success=False, source="client", error_type=ErrorType.UNKNOWN_ERROR,
+                        io=ExecutionIO(internal_error_type=type(exc).__name__),
+                    )
             else:
                 result = ExecutionResult(
                     stage="validation", source="validator",
@@ -65,10 +72,14 @@ class Orchestrator:
                 timeout_retries=timeout_retries,
             )
             record = AttemptRecord(
-                attempt_number=len(attempts) + 1, sql=current_sql, submitted=result.stage == "execution",
+                attempt_number=len(attempts) + 1, sql=current_sql, submitted=result.io.submitted,
                 feedback=feedback, action=decision.action, decision_reason=decision.reason,
             )
             attempts.append(record)
+            if result.io.cleanup == "unconfirmed":
+                record.action = Action.TERMINATE
+                record.decision_reason = reason = "database_capacity_unconfirmed"
+                break
             if decision.action == Action.ACCEPT:
                 reason = None
                 break
@@ -144,6 +155,9 @@ class Orchestrator:
             final_sql=attempts[-1].sql if attempts else initial_sql,
             final_status="success" if reason is None else "terminated", termination_reason=reason,
             total_attempts=sum(attempt.submitted for attempt in attempts), repair_count=repair_count,
+            executor_calls=executor_calls, driver_calls=sum(a.feedback.io.driver_entered for a in attempts),
+            server_confirmed_count=sum(a.feedback.io.send_status == "server_confirmed" for a in attempts),
+            unknown_send_count=sum(a.feedback.io.send_status == "unknown" for a in attempts),
             retry_count=retry_count, total_execution_time_ms=(monotonic() - started) * 1000,
             total_db_time_ms=sum(attempt.feedback.execution_time_ms for attempt in attempts),
             total_llm_tokens=sum(attempt.llm_tokens or 0 for attempt in attempts),
