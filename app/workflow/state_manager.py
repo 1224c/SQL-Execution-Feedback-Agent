@@ -21,12 +21,14 @@ class StateManager:
                 timestamp=datetime.now(timezone.utc), reason="workflow_initialized",
             ))
 
-    def transition(self, task_id: str, target: TaskState, reason: str) -> None:
+    def transition(self, task_id: str, target: TaskState, reason: str) -> StateTransition:
         previous = self.states[task_id]
         if target not in ALLOWED_TRANSITIONS.get(previous, ()):
             raise ValueError(f"{task_id}: illegal transition {previous} → {target}")
         self.states[task_id] = target
-        self.history.append(StateTransition(
+        event = StateTransition(
             task_id=task_id, previous=previous, current=target,
             timestamp=datetime.now(timezone.utc), reason=reason,
-        ))
+        )
+        self.history.append(event)
+        return event

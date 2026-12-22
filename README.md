@@ -1,6 +1,6 @@
 # SQL-Execution-Feedback-Agent
 
-本项目用于《基于执行反馈的多条 SQL 任务编排研究》。实验一和二提供单条 SQL 执行、反馈分类和规则决策。实验三在这些能力上增加静态 DAG、顺序执行、标量结果传递和依赖失败传播。输入是外部已生成的 MySQL 查询，工作流依赖由实验设计者指定。
+本项目用于《基于执行反馈的多条 SQL 任务编排研究》。实验一和二提供单条 SQL 执行、反馈分类和规则决策。实验三加入固定 DAG 和状态管理。实验四第一阶段在同一执行接口上提供串行基线与有界 DAG 并行调度。输入是外部已生成的 MySQL 查询，工作流依赖由实验设计者指定。
 
 查询是否执行成功由数据库反馈给出，查询结果是否正确由 Benchmark 使用独立的参考结果评价。SQL 修正是单条闭环的可选辅助操作。实验三每个节点最多调用一次执行器，依赖和 SQL 在工作流运行期间固定。
 
@@ -120,6 +120,29 @@ uv run python -m app.evaluation.workflow_experiment --case-id E3-07 --repetition
 
 示例的上游从 MySQL 查询工程部门 ID，下游的人数和平均工资查询用 `:department_id` 接收该值。前置节点失败时，依赖分支进入 `BLOCKED`，无关节点继续。拓扑顺序和绑定规则见[工作流架构](docs/workflow_architecture.md)，完整场景和指标见[实验三协议](docs/experiment_3_protocol.md)。
 
+### 实验四第一阶段 · 固定 DAG 静态调度
+
+用当前 `.env` 的只读数据库执行同一工作流。默认调度器为 `serial`，有效并发数为 1。并行模式默认 4，也可设为任意正整数。串行命令传入大于 1 的并发数时返回配置错误。
+
+```powershell
+uv run python -m app.cli workflow-run --file data/workflow_benchmark.json --workflow-id workflow_001 --scheduler serial
+uv run python -m app.cli workflow-run --file data/workflow_benchmark.json --workflow-id workflow_001 --scheduler dag_parallel --max-workers 2
+uv run python -m app.cli workflow-run --file data/workflow_benchmark.json --workflow-id workflow_001 --scheduler dag_parallel --max-workers 4
+uv run python -m app.cli workflow-run --file data/workflow_benchmark.json --workflow-id workflow_001 --scheduler dag_parallel --max-workers 8
+```
+
+在隔离的临时 MySQL 上运行调度验证。指定 `dag_parallel` 时，每个案例都会配对执行串行基线。两种策略的日志可通过 `case_id` 和 `repetition` 对照。并行案例核对节点集合、依赖、状态、反馈、绑定、结果与线程槽位上限。串行案例仍核对精确顺序。
+
+```powershell
+uv run python -m app.evaluation.scheduling_experiment --scheduler serial --repetitions 3
+uv run python -m app.evaluation.scheduling_experiment --scheduler dag_parallel --max-workers 4 --repetitions 3
+uv run python -m app.evaluation.scheduling_experiment --scheduler dag_parallel --max-workers 2 --case-id E3-07 --repetitions 3
+```
+
+单工作流输出包含参考拓扑顺序、调度提交顺序、执行器调用顺序、完成顺序和观测峰值。实验输出位于 `logs/experiment_4_stage_1/<实验ID>/`，汇总表记录策略对照，JSONL 保留每个节点的状态、时间和并发变化。`max_workers` 限制调度器管理的槽位。客户端返回超时后，底层驱动线程和服务端查询可能仍在收尾。
+
+[调度架构和字段定义](docs/scheduling_architecture.md) · [实验四第一阶段报告](docs/experiment_4_stage_1_report.md)
+
 ### 单条查询和策略对照
 
 先运行一条有效查询。CLI 返回读取的行、完成状态和执行轨迹。
@@ -169,7 +192,7 @@ app/
 ├── cli.py, config.py, schemas.py
 ├── database/   连接、Schema、校验、单次执行
 ├── agent/      反馈分类、规则决策、单条控制器、可选修正
-├── workflow/   依赖图、节点状态、参数解析和顺序执行
+├── workflow/   依赖图、节点状态、参数解析和串行／并行调度
 ├── evaluation/ 实验入口、共用环境、基准与指标
 └── utils/      超时、序列化与日志
 data/           演示库和基准案例

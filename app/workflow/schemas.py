@@ -57,6 +57,14 @@ class StateTransition(BaseModel):
     reason: str
 
 
+class ConcurrencyEvent(BaseModel):
+    task_id: str
+    phase: Literal["started", "finished"]
+    timestamp: datetime
+    elapsed_time_ms: float
+    active_tasks: int
+
+
 class TaskResult(BaseModel):
     task_id: str
     sql: str
@@ -66,6 +74,11 @@ class TaskResult(BaseModel):
     execution: ExecutionResult | None = None
     feedback: Feedback | None = None
     submitted: bool = False
+    ready_time: datetime | None = None
+    submitted_time: datetime | None = None
+    started_time: datetime | None = None
+    finished_time: datetime | None = None
+    waiting_time_ms: float | None = None
     execution_time_ms: float = 0
     failure_reason: str | None = None
     failure_detail: str | None = None
@@ -83,9 +96,15 @@ class WorkflowRunResult(BaseModel):
     executor_calls: int = 0
     submitted_sql_count: int = 0
     total_time_ms: float
+    scheduling_strategy: str = "serial"
+    max_workers: int = 1
+    peak_concurrency: int = 0
     validation_error: str | None = None
     planned_order: list[str] = Field(default_factory=list)
+    submission_order: list[str] = Field(default_factory=list)
     actual_order: list[str] = Field(default_factory=list)
+    completion_order: list[str] = Field(default_factory=list)
     dependency_graph: dict[str, list[str]]
     task_results: dict[str, TaskResult] = Field(default_factory=dict)
     state_transitions: list[StateTransition] = Field(default_factory=list)
+    concurrency_events: list[ConcurrencyEvent] = Field(default_factory=list)

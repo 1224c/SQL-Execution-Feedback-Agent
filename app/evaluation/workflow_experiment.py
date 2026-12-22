@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import platform
 import subprocess
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import fmean
@@ -80,7 +81,14 @@ def dependency_compliance(workflow: Workflow, run: WorkflowRunResult) -> bool | 
     )
 
 
-def evaluate_case(case: WorkflowCase, run: WorkflowRunResult, reference_executor: SQLExecutor, timeout: float):
+def check_serial_schedule(case: WorkflowCase, run: WorkflowRunResult) -> tuple[bool | None, bool]:
+    return dependency_compliance(case.workflow, run), run.actual_order == case.expected.actual_order
+
+
+def evaluate_case(
+    case: WorkflowCase, run: WorkflowRunResult, reference_executor: SQLExecutor, timeout: float, *,
+    check_schedule: Callable[[WorkflowCase, WorkflowRunResult], tuple[bool | None, bool]] = check_serial_schedule,
+):
     expected = case.expected
     actual = {task_id: task.state for task_id, task in run.task_results.items()}
     validation_correct = (expected.status == WorkflowStatus.INVALID) == (run.final_status == WorkflowStatus.INVALID)
@@ -110,7 +118,7 @@ def evaluate_case(case: WorkflowCase, run: WorkflowRunResult, reference_executor
 
     comparison = [value.correct for value in references.values() if value.correct is not None]
     reference_correct = all(comparison) if comparison else None
-    compliant = dependency_compliance(case.workflow, run)
+    compliant, order_correct = check_schedule(case, run)
     reasons_correct = all(
         reason in (run.validation_error or "") if task_id == "$workflow"
         else task_id in run.task_results and run.task_results[task_id].failure_reason == reason
@@ -128,7 +136,7 @@ def evaluate_case(case: WorkflowCase, run: WorkflowRunResult, reference_executor
         and compliant is not False and propagation_correct is not False and binding_matches == binding_total
         and len(comparison) == len(references) and all(comparison)
         and reasons_correct and feedback_correct and run.planned_order == expected.planned_order
-        and run.actual_order == expected.actual_order and run.submitted_sql_count == expected.submitted_sql_count
+        and order_correct and run.submitted_sql_count == expected.submitted_sql_count
     )
     row = dict(
         case_id=case.case_id, workflow_id=run.workflow_id, run_id=run.run_id,

@@ -1,5 +1,7 @@
 from collections.abc import Mapping
-from time import monotonic
+from datetime import datetime, timezone
+from functools import partial
+from time import monotonic_ns
 
 from app.agent.feedback_analyzer import analyze
 from app.config import RunConfig
@@ -7,20 +9,26 @@ from app.database.sql_executor import SQLExecutor
 from app.schemas import ExecutionResult
 from app.workflow.dependency_graph import InvalidWorkflow, topological_order
 from app.workflow.parameter_resolver import BindingError, resolve_parameters
-from app.workflow.schemas import TaskResult, TaskState, Workflow, WorkflowRunResult, WorkflowStatus
+from app.workflow.schedulers import SerialScheduler
+from app.workflow.schedulers.base import Invocation, Query, Scheduler, SchedulingError
+from app.workflow.schemas import ConcurrencyEvent, TaskResult, TaskState, Workflow, WorkflowRunResult, WorkflowStatus
 from app.workflow.state_manager import StateManager
+
+TERMINAL = frozenset({TaskState.SUCCESS, TaskState.FAILED, TaskState.BLOCKED})
 
 
 class WorkflowExecutor:
     def __init__(
         self, executor: SQLExecutor, config: RunConfig, *, task_executors: Mapping[str, SQLExecutor] | None = None,
+        scheduler: Scheduler | None = None,
     ):
         self.executor = executor
         self.config = config
         self.task_executors = dict(task_executors or {})
+        self.scheduler = scheduler if scheduler is not None else SerialScheduler()
 
     def run(self, workflow: Workflow) -> WorkflowRunResult:
-        started = monotonic()
+        started = monotonic_ns()
         graph = {task.task_id: task.depends_on for task in workflow.tasks}
         try:
             order = topological_order(workflow)
@@ -28,64 +36,153 @@ class WorkflowExecutor:
             return WorkflowRunResult(
                 workflow_id=workflow.workflow_id, final_status=WorkflowStatus.INVALID,
                 total_tasks=len(workflow.tasks), dependency_graph=graph,
-                total_time_ms=(monotonic() - started) * 1000, validation_error=str(exc),
+                total_time_ms=(monotonic_ns() - started) / 1e6, validation_error=str(exc),
+                scheduling_strategy=self.scheduler.name, max_workers=self.scheduler.max_workers,
             )
 
-        tasks = {task.task_id: task for task in workflow.tasks}
-        states = StateManager(tasks)
-        task_results = {}
-        # 每次运行使用自己的结果存储，仅保存可供后续绑定的成功结果。
-        upstream: dict[str, ExecutionResult] = {}
-        actual_order = []
-        for task_id in order:
-            task = tasks[task_id]
-            record = TaskResult(task_id=task_id, sql=task.sql, depends_on=task.depends_on)
-            task_results[task_id] = record
-            blockers = [dependency for dependency in task.depends_on if states.states[dependency] != TaskState.SUCCESS]
-            if blockers:
-                record.blocked_by = blockers
-                record.failure_reason = "upstream_not_successful"
-                record.state = TaskState.BLOCKED
-                states.transition(task_id, record.state, record.failure_reason)
-                continue
-
-            states.transition(task_id, TaskState.READY, "dependencies_satisfied")
-            states.transition(task_id, TaskState.RUNNING, "preparing_query")
-            try:
-                record.params = resolve_parameters(task, upstream)
-            except BindingError as exc:
-                record.state = TaskState.FAILED
-                record.failure_reason = exc.reason
-                record.failure_detail = str(exc)
-                states.transition(task_id, record.state, exc.reason)
-                continue
-
-            executor = self.task_executors.get(task_id, self.executor)
-            actual_order.append(task_id)
-            result = executor.execute(task.sql, self.config.sql_timeout, params=record.params or None)
-            record.execution = result
-            record.feedback = analyze(result)
-            record.submitted = result.stage == "execution"
-            record.execution_time_ms = result.execution_time_ms
-            if result.success:
-                upstream[task_id] = result
-                record.state = TaskState.SUCCESS
-                states.transition(task_id, record.state, "sql_succeeded")
-            else:
-                record.state = TaskState.FAILED
-                record.failure_reason = record.feedback.error_type.value.lower()
-                states.transition(task_id, record.state, record.failure_reason)
-
-        successful = sum(state == TaskState.SUCCESS for state in states.states.values())
+        context = _RunContext(workflow, order, self.executor, self.task_executors, self.config.sql_timeout)
+        self.scheduler.schedule(graph, order, context)
+        if set(context.states.states.values()) - TERMINAL:
+            raise SchedulingError("Scheduler returned with unfinished tasks")
+        if set(context.submission_order) != context.invocations.keys():
+            raise SchedulingError("Scheduler returned with unaccounted executor calls")
+        states = context.states.states.values()
+        successful = sum(state == TaskState.SUCCESS for state in states)
         status = WorkflowStatus.FAILED
         if successful:
-            status = WorkflowStatus.SUCCESS if successful == len(tasks) else WorkflowStatus.PARTIAL_FAILURE
+            status = WorkflowStatus.SUCCESS if successful == len(order) else WorkflowStatus.PARTIAL_FAILURE
+
+        events = context.concurrency_events(started)
+        peak = max((event.active_tasks for event in events), default=0)
+        if peak > self.scheduler.max_workers:
+            raise SchedulingError("Scheduler exceeded its concurrency limit")
         return WorkflowRunResult(
-            workflow_id=workflow.workflow_id, final_status=status, total_tasks=len(tasks),
-            successful_tasks=successful, failed_tasks=sum(state == TaskState.FAILED for state in states.states.values()),
-            blocked_tasks=sum(state == TaskState.BLOCKED for state in states.states.values()),
-            executor_calls=len(actual_order), submitted_sql_count=sum(item.submitted for item in task_results.values()),
-            total_time_ms=(monotonic() - started) * 1000,
-            planned_order=order, actual_order=actual_order, dependency_graph=graph,
-            task_results=task_results, state_transitions=states.history,
+            workflow_id=workflow.workflow_id, final_status=status, total_tasks=len(order),
+            successful_tasks=successful, failed_tasks=sum(state == TaskState.FAILED for state in states),
+            blocked_tasks=sum(state == TaskState.BLOCKED for state in states),
+            executor_calls=len(context.invocations),
+            submitted_sql_count=sum(item.submitted for item in context.records.values()),
+            total_time_ms=(monotonic_ns() - started) / 1e6,
+            scheduling_strategy=self.scheduler.name, max_workers=self.scheduler.max_workers, peak_concurrency=peak,
+            planned_order=order, submission_order=context.submission_order,
+            actual_order=[event.task_id for event in events if event.phase == "started"],
+            completion_order=[event.task_id for event in events if event.phase == "finished"],
+            dependency_graph=graph, task_results=context.records,
+            state_transitions=context.states.history, concurrency_events=events,
         )
+
+
+class _RunContext:
+    """每轮独立，只有协调线程修改图状态、绑定结果及事件。"""
+
+    def __init__(
+        self, workflow: Workflow, order: list[str], executor: SQLExecutor,
+        task_executors: Mapping[str, SQLExecutor], timeout: float,
+    ):
+        self.tasks = {task.task_id: task for task in workflow.tasks}
+        self.states = StateManager(self.tasks)
+        self.records = {
+            key: TaskResult(task_id=key, sql=self.tasks[key].sql, depends_on=self.tasks[key].depends_on)
+            for key in order
+        }
+        self.executor = executor
+        self.task_executors = task_executors
+        self.timeout = timeout
+        self.upstream: dict[str, ExecutionResult] = {}
+        self.ready_ns: dict[str, int] = {}
+        self.submission_order: list[str] = []
+        self.invocations: dict[str, Invocation] = {}
+
+    def _transition(self, task_id: str, state: TaskState, reason: str) -> datetime:
+        event = self.states.transition(task_id, state, reason)
+        self.records[task_id].state = state
+        return event.timestamp
+
+    def ready(self, task_id: str) -> bool:
+        task = self.tasks[task_id]
+        record = self.records[task_id]
+        if any(self.states.states[dependency] not in TERMINAL for dependency in task.depends_on):
+            raise SchedulingError(f"Task considered before dependencies completed: {task_id}")
+        blockers = [dependency for dependency in task.depends_on if self.states.states[dependency] != TaskState.SUCCESS]
+        if blockers:
+            record.blocked_by = blockers
+            record.failure_reason = "upstream_not_successful"
+            record.finished_time = self._transition(task_id, TaskState.BLOCKED, record.failure_reason)
+            return False
+        self.ready_ns[task_id] = monotonic_ns()
+        record.ready_time = self._transition(task_id, TaskState.READY, "dependencies_satisfied")
+        return True
+
+    def prepare(self, task_id: str) -> Query | None:
+        task = self.tasks[task_id]
+        record = self.records[task_id]
+        self._transition(task_id, TaskState.RUNNING, "preparing_query")
+        try:
+            record.params = resolve_parameters(task, self.upstream)
+        except BindingError as exc:
+            record.failure_reason = exc.reason
+            record.failure_detail = str(exc)
+        except Exception as exc:
+            record.failure_reason = "binding_internal_error"
+            record.failure_detail = type(exc).__name__
+        else:
+            executor = self.task_executors.get(task_id, self.executor)
+            # 传给工作线程的是独立参数副本，它不持有工作流记录。
+            return partial(executor.execute, task.sql, self.timeout, params=dict(record.params) or None)
+
+        record.finished_time = self._transition(task_id, TaskState.FAILED, record.failure_reason)
+        return None
+
+    def submitted(self, task_id: str) -> None:
+        record = self.records[task_id]
+        if record.state != TaskState.RUNNING or record.submitted_time is not None:
+            raise SchedulingError(f"Invalid executor submission: {task_id}")
+        record.submitted_time = datetime.now(timezone.utc)
+        self.submission_order.append(task_id)
+
+    def finished(self, task_id: str, invocation: Invocation) -> None:
+        record = self.records[task_id]
+        if record.submitted_time is None or task_id in self.invocations:
+            raise SchedulingError(f"Invalid executor completion: {task_id}")
+        self.invocations[task_id] = invocation
+        record.started_time = invocation.started_at
+        record.finished_time = invocation.finished_at
+        record.waiting_time_ms = (invocation.started_ns - self.ready_ns[task_id]) / 1e6
+        result = invocation.result
+        if result is None:
+            record.failure_reason = "executor_internal_error"
+            record.failure_detail = invocation.error_type
+            record.execution_time_ms = (invocation.finished_ns - invocation.started_ns) / 1e6
+            self._transition(task_id, TaskState.FAILED, record.failure_reason)
+            return
+
+        record.execution = result
+        record.feedback = analyze(result)
+        record.submitted = result.stage == "execution"
+        record.execution_time_ms = result.execution_time_ms
+        if result.success:
+            self.upstream[task_id] = result
+            self._transition(task_id, TaskState.SUCCESS, "sql_succeeded")
+        else:
+            record.failure_reason = record.feedback.error_type.value.lower()
+            self._transition(task_id, TaskState.FAILED, record.failure_reason)
+
+    def concurrency_events(self, origin_ns: int) -> list[ConcurrencyEvent]:
+        # 回放工作线程记录的执行器区间。相同单调时刻先处理结束事件。
+        boundaries = [
+            boundary
+            for key, invocation in self.invocations.items()
+            for boundary in (
+                (invocation.started_ns, 1, key, invocation.started_at),
+                (invocation.finished_ns, -1, key, invocation.finished_at),
+            )
+        ]
+        active = 0
+        events = []
+        for instant, delta, key, timestamp in sorted(boundaries):
+            active += delta
+            events.append(ConcurrencyEvent(
+                task_id=key, phase="started" if delta > 0 else "finished",
+                timestamp=timestamp, elapsed_time_ms=(instant - origin_ns) / 1e6, active_tasks=active,
+            ))
+        return events

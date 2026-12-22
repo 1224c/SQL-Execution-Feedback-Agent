@@ -17,6 +17,7 @@ from app.schemas import Strategy
 from app.utils.logger import ExperimentLogger
 from app.utils.serializer import json_text, json_value
 from app.workflow.input import load_workflow
+from app.workflow.schedulers import SCHEDULER_NAMES, make_scheduler
 from app.workflow.schemas import WorkflowStatus
 from app.workflow.workflow_executor import WorkflowExecutor
 
@@ -61,6 +62,8 @@ def parser() -> argparse.ArgumentParser:
     workflow = subcommands.add_parser("workflow-run", help="按依赖顺序执行一个 SQL 工作流")
     workflow.add_argument("--file", type=Path, default=Path("data/workflow_benchmark.json"))
     workflow.add_argument("--workflow-id", help="文件包含多个工作流时指定一个 ID")
+    workflow.add_argument("--scheduler", choices=SCHEDULER_NAMES, default="serial")
+    workflow.add_argument("--max-workers", type=positive, help="串行模式为 1，并行模式默认 4")
     for experiment in (run, benchmark):
         experiment.add_argument("--max-repairs", type=nonnegative)
         experiment.add_argument("--no-repair", action="store_true", help="保留修正决策，但关闭修正调用")
@@ -84,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
         config = settings.run
         if args.command == "workflow-run":
             workflow = load_workflow(args.file, args.workflow_id)
-            executor = WorkflowExecutor(SQLExecutor(settings.db, config.max_rows), config)
+            scheduler = make_scheduler(args.scheduler, args.max_workers)
+            executor = WorkflowExecutor(SQLExecutor(settings.db, config.max_rows), config, scheduler=scheduler)
             result = executor.run(workflow)
             workflow_logger = ExperimentLogger(settings.log_dir / "workflow_runs" / result.run_id, tuple(logger.secrets))
             workflow_logger.log_workflow(result, {"repair_enabled": False, "retry_enabled": False})

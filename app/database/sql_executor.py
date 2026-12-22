@@ -3,7 +3,9 @@ from math import ceil
 from time import monotonic
 from typing import Any
 
+from pymysql import MySQLError
 from pymysql.cursors import SSCursor
+from sqlalchemy.exc import DBAPIError
 
 from app.config import DatabaseConfig
 from app.database.connection import describe_error, make_engine
@@ -53,7 +55,7 @@ class SQLExecutor:
         except ValueError as exc:
             result = ExecutionResult(success=False, stage=stage, source="client", error_message=str(exc),
                                      error_type=ErrorType.CONNECTION_ERROR if stage == "connection" else ErrorType.UNKNOWN_ERROR)
-        except Exception as exc:
+        except (MySQLError, DBAPIError) as exc:
             issue = describe_error(exc)
             source = "driver" if issue.code is None or 2000 <= issue.code < 3000 else "mysql"
             result = ExecutionResult(success=False, stage=stage, source=source,
