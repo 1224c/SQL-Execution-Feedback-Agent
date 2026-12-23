@@ -60,4 +60,6 @@ def action_allowed(proposal: ProposedAction, verification: Verification, *, comp
                                    verification.semantic_status == "NEED_REPLAN")
     if verification.rule_status != "VALID" or verification.semantic_status != "VALID":
         return False
+    if complete and verification.goal_status != "SUPPORTED":
+        return False
     return proposal.action == (Action.FINISH if complete else Action.CONTINUE_EXECUTION)

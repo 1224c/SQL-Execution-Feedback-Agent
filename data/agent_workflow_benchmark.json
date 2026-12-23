@@ -18,13 +18,18 @@
       "contracts": {}
     },
     "expected": {
-      "status": "COMPLETED",
+      "status": "NEED_CLARIFICATION",
       "called": [
         "A"
       ],
       "action": "FINISH",
       "reference": {
         "A": "SELECT SUM(1) FROM employee"
+      },
+      "static_status": "COMPLETED",
+      "goal_status": "UNKNOWN",
+      "actions": {
+        "$final": "REQUEST_CLARIFICATION"
       }
     }
   },
@@ -86,7 +91,7 @@
       }
     },
     "expected": {
-      "status": "COMPLETED",
+      "status": "NEED_CLARIFICATION",
       "called": [
         "A",
         "B",
@@ -103,6 +108,12 @@
       },
       "reference": {
         "C": "SELECT COUNT(*) + 1 FROM employee WHERE age > (SELECT MIN(age) FROM employee)"
+      },
+      "static_status": "COMPLETED",
+      "goal_status": "UNKNOWN",
+      "actions": {
+        "A": "CONTINUE_EXECUTION",
+        "$final": "REQUEST_CLARIFICATION"
       }
     }
   },
@@ -131,7 +142,7 @@
       "contracts": {}
     },
     "expected": {
-      "status": "COMPLETED",
+      "status": "NEED_CLARIFICATION",
       "called": [
         "A",
         "B"
@@ -140,6 +151,11 @@
       "reference": {
         "A": "SELECT SUM(1) FROM employee",
         "B": "SELECT SUM(1) FROM department"
+      },
+      "static_status": "COMPLETED",
+      "goal_status": "UNKNOWN",
+      "actions": {
+        "$final": "REQUEST_CLARIFICATION"
       }
     }
   },
@@ -187,7 +203,7 @@
       "contracts": {}
     },
     "expected": {
-      "status": "COMPLETED",
+      "status": "NEED_CLARIFICATION",
       "called": [
         "A",
         "B",
@@ -202,6 +218,11 @@
       },
       "reference": {
         "C": "SELECT (SELECT COUNT(*) FROM employee) + (SELECT COUNT(*) FROM department)"
+      },
+      "static_status": "COMPLETED",
+      "goal_status": "UNKNOWN",
+      "actions": {
+        "$final": "REQUEST_CLARIFICATION"
       }
     }
   },
@@ -233,7 +254,7 @@
           }
         ]
       },
-      "task_goal": "检查源输出的字段和值域约束，回读该唯一标量。",
+      "task_goal": "业务只允许选择并回读标识 1，且两处输出均须为整数。",
       "checkpoints": [
         "A"
       ],
@@ -244,7 +265,29 @@
             "value"
           ],
           "min_rows": 1,
-          "max_rows": 1
+          "max_rows": 1,
+          "column_types": {
+            "value": "integer"
+          },
+          "value_constraints": [
+            {
+              "column": "value",
+              "operator": "eq",
+              "value": 1
+            }
+          ]
+        },
+        "B": {
+          "column_types": {
+            "value": "integer"
+          },
+          "value_constraints": [
+            {
+              "column": "value",
+              "operator": "eq",
+              "value": 1
+            }
+          ]
         }
       }
     },
@@ -262,6 +305,11 @@
       },
       "reference": {
         "B": "SELECT CAST('1' AS SIGNED)"
+      },
+      "goal_status": "SUPPORTED",
+      "actions": {
+        "A": "CONTINUE_EXECUTION",
+        "$final": "FINISH"
       }
     }
   },
@@ -303,7 +351,7 @@
       }
     },
     "expected": {
-      "status": "COMPLETED",
+      "status": "NEED_CLARIFICATION",
       "called": [
         "A",
         "B"
@@ -312,6 +360,12 @@
       "reference": {
         "A": "SELECT 1 WHERE 2 < 1",
         "B": "SELECT SUM(1) FROM department"
+      },
+      "static_status": "COMPLETED",
+      "goal_status": "UNKNOWN",
+      "actions": {
+        "A": "CONTINUE_EXECUTION",
+        "$final": "REQUEST_CLARIFICATION"
       }
     }
   },
@@ -389,7 +443,7 @@
           }
         ]
       },
-      "task_goal": "在工程部门唯一的条件下，统计该部门员工人数。",
+      "task_goal": "仅处理已获批准的工程部门编号 1。须唯一匹配，输出为非负整数人数。",
       "checkpoints": [
         "A"
       ],
@@ -400,7 +454,32 @@
             "value"
           ],
           "min_rows": 1,
-          "max_rows": 1
+          "max_rows": 1,
+          "column_types": {
+            "value": "integer"
+          },
+          "value_constraints": [
+            {
+              "column": "value",
+              "operator": "eq",
+              "value": 1
+            }
+          ]
+        },
+        "B": {
+          "column_types": {
+            "value": "integer"
+          },
+          "value_constraints": [
+            {
+              "column": "value",
+              "operator": "range",
+              "value": [
+                0,
+                2147483647
+              ]
+            }
+          ]
         }
       }
     },
@@ -418,6 +497,11 @@
       },
       "reference": {
         "B": "SELECT COUNT(e.id) FROM employee e JOIN department d ON d.id=e.department_id WHERE d.department_name='Engineering'"
+      },
+      "goal_status": "SUPPORTED",
+      "actions": {
+        "A": "CONTINUE_EXECUTION",
+        "$final": "FINISH"
       }
     },
     "changed": {
@@ -429,7 +513,8 @@
       "static_status": "PARTIAL_FAILURE",
       "static_called": [
         "A"
-      ]
+      ],
+      "goal_status": "VIOLATED"
     }
   },
   {
@@ -634,7 +719,7 @@
       }
     },
     "expected": {
-      "status": "COMPLETED",
+      "status": "NEED_CLARIFICATION",
       "called": [
         "A",
         "B"
@@ -647,6 +732,12 @@
       },
       "reference": {
         "B": "SELECT COUNT(e.id) FROM employee e JOIN department d ON d.id=e.department_id WHERE d.department_name='Research'"
+      },
+      "static_status": "COMPLETED",
+      "goal_status": "UNKNOWN",
+      "actions": {
+        "A": "CONTINUE_EXECUTION",
+        "$final": "REQUEST_CLARIFICATION"
       }
     }
   }

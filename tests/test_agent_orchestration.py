@@ -26,7 +26,9 @@ def request(checkpoints=("A",), extra=()):
     b = {"task_id": "B", "sql": "SELECT :x AS value /* B */", "depends_on": ["A"],
          "bindings": {"x": {"source_task": "A", "column": "value"}}}
     return AgentWorkflow.model_validate({"workflow": {"workflow_id": "test", "tasks": [a, *extra, b]},
-                                         "task_goal": "Obtain the unique value", "checkpoints": list(checkpoints)})
+                                         "task_goal": "Obtain the unique non-null value", "checkpoints": list(checkpoints),
+                                         "contracts": {"A": {"value_constraints": [
+                                             {"column": "value", "operator": "not_null"}]}}})
 
 
 def success(*values, columns=None, truncated=False):
@@ -83,7 +85,7 @@ def test_checkpoint_influences_calls_and_hides_row_values(parallel, tmp_path):
     assert secret not in json.dumps(viewed) and "SELECT " not in json.dumps(viewed)
     assert sum(call.tokens or 0 for call in run.model_calls) == 7
     assert checkpoint_audit(source, run) == (True, 0) and audit_timeline(source.workflow, run.workflow)
-    indexes = [message.context_version for message in run.messages]
+    indexes = [message.message_sequence for message in run.messages]
     assert indexes == sorted(set(indexes)) and all(message.run_id == run.run_id for message in run.messages)
     assert {msg.message_type for msg in run.messages} >= {"PLAN_RESPONSE", "EXECUTION_FEEDBACK", "VERIFICATION_RESPONSE", "ACTION_APPLIED"}
     log_agent_run(ExperimentLogger(tmp_path), run, {})

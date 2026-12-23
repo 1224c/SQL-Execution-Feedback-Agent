@@ -153,15 +153,17 @@ uv run python -m app.cli agent-workflow-run --file data/agent_workflow_benchmark
 uv run python -m app.cli agent-workflow-run --file data/agent_workflow_benchmark.json --workflow-id agent_008 --agent-mode real --scheduler dag_parallel --max-workers 4
 ```
 
-真实模式使用 `LLM_API_KEY`、`LLM_MODEL` 及现有 OpenAI 兼容配置，需安装 `repair` 可选依赖。`--max-model-calls` 和 `--max-agent-rounds` 控制每轮预算。静态模式使用原 DAG 调度。以下基准启动独立 MySQL，并将实验日志保存到 `logs/experiment_5/`。
+真实模式使用本地 `.env` 的 `LLM_API_KEY`、`LLM_MODEL` 和 `LLM_BASE_URL`，需安装 `repair` 可选依赖。DeepSeek 可使用 `https://api.deepseek.com` 与 `deepseek-flash`。真实 Agent 请求每次最多 512 个输出 Token，SDK 重试为零。运行预算由 `--max-model-calls` 和 `--max-agent-rounds` 控制。下面的真实专项使用隔离数据，三场景合计最多 14 次请求，遇到连接或超时失败即停止。
 
 ```powershell
 uv run python -m app.evaluation.agent_orchestration_experiment --mode mock --repetitions 3
 uv run python -m app.evaluation.agent_orchestration_experiment --mode static --repetitions 3
-uv run python -m app.evaluation.agent_orchestration_experiment --mode real --case-id E5-08 --repetitions 3
+uv run python scripts/validate_agent_real.py logs/experiment_5/real-small-sample
 ```
 
-[多智能体架构](docs/multi_agent_architecture.md) · [实验五协议](docs/experiment_5_protocol.md) · [实验五报告](docs/experiment_5_report.md)
+SQL 执行成功、列与类型契约满足、整体目标支持分别记录。需要确认目标完成的输入应声明可验证的值级业务约束。缺少相关证据时，模型模式在最终审查保持 UNKNOWN 或请求澄清。静态模式仍按原 DAG 执行。
+
+[多智能体架构](docs/multi_agent_architecture.md) · [实验五协议](docs/experiment_5_protocol.md) · [实验五最终验收](docs/experiment_5_final_validation_report.md) · [DeepSeek API 文档](https://api-docs.deepseek.com/)
 
 ### 单条查询和策略对照
 

@@ -340,7 +340,9 @@ def test_agent_same_mysql_workflow_changes_decision_only_after_observed_data_cha
         ("A", [], "id AS value FROM department WHERE department_name='Engineering' ORDER BY id", {}),
         ("B", ["A"], "COUNT(*) FROM employee WHERE department_id=:x", {"x": ("A", "value")}),
     ])
-    source = AgentWorkflow(workflow=flow, task_goal="统计唯一工程部门员工", checkpoints=["A"])
+    source = AgentWorkflow.model_validate(dict(workflow=flow, task_goal="统计唯一工程部门员工，输出必须为非负",
+        checkpoints=["A"], contracts={"B": {"value_constraints": [{"column": "COUNT(*)", "operator": "range",
+                                                                    "value": [0, 2147483647]}]}}))
     engine = WorkflowExecutor(SQLExecutor(db, 100), RunConfig(), scheduler=DAGParallelScheduler(2))
     agent = OrchestratorAgent(engine)
     with pymysql.connect(**access) as monitor:
@@ -369,7 +371,9 @@ def test_agent_preserves_real_mysql_parallel_overlap(laboratory):
     db, access = laboratory
     marker = "agent_overlap"
     flow = graph(marker, [(key, [], "id FROM department", {}) for key in "AB"])
-    source = AgentWorkflow(workflow=flow, task_goal="读取两个独立只读产物", checkpoints=["A"])
+    source = AgentWorkflow.model_validate(dict(workflow=flow, task_goal="读取两个独立只读产物，ID 必须非空",
+        checkpoints=["A"], contracts={key: {"value_constraints": [{"column": "id", "operator": "not_null"}]}
+                                      for key in "AB"}))
     engine = WorkflowExecutor(SQLExecutor(db, 100), RunConfig(sql_timeout=4), scheduler=DAGParallelScheduler(2))
     with pymysql.connect(**access) as monitor, pymysql.connect(**access) as locker, ThreadPoolExecutor(1) as pool:
         query(locker, "LOCK TABLES department WRITE")

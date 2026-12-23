@@ -25,7 +25,7 @@ def load_agent_workflow(path: Path, workflow_id: str | None = None) -> AgentWork
 def make_agent(executor: WorkflowExecutor, mode: Mode, config: LLMConfig, limits: Limits, *,
                client: LLMClient | None = None) -> OrchestratorAgent:
     if mode == "real" and client is None:
-        client = OpenAIClient(config)
+        client = OpenAIClient(config, max_output_tokens=512)
         if not client.available:
             raise ValueError("Real mode requires LLM_API_KEY, LLM_MODEL, and the repair extra")
     return OrchestratorAgent(executor, mode=mode, model=client, limits=limits)
@@ -36,6 +36,7 @@ def model_metadata(mode: Mode, config: LLMConfig, limits: Limits) -> dict:
     return {"mode": mode, "model": config.model if mode == "real" else None, "provider_host": provider,
             "temperature": config.temperature if mode == "real" else None, "limits": limits.model_dump(),
             "prompt_version": PROMPT_VERSION, "model_roles": [] if mode == "static" else ["planner", "verifier", "orchestrator"],
+            "max_output_tokens_per_call": 512 if mode == "real" else None,
             "deterministic_execution_role": "executor"}
 
 
@@ -52,4 +53,4 @@ def log_agent_run(logger: ExperimentLogger, run: AgentRun, context: dict) -> Non
         logger.log_workflow(run.workflow, {**context, "agent_status": run.status, "agent_mode": run.mode})
     logger.append_trace("agent_runs.jsonl", {**base, "status": run.status, "goal_status": run.goal_status,
                                            "node_states": run.node_states, "stop_reason": run.stop_reason,
-                                           "rounds": run.rounds, "elapsed_ms": run.elapsed_ms})
+                                           "rounds": run.rounds, "elapsed_ms": run.elapsed_ms, "pause": run.pause})

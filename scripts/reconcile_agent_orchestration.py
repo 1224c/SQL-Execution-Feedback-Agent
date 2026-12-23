@@ -27,6 +27,7 @@ def check_log(terminal):
     decisions = by_run(folder / "agent_decisions.jsonl")
     messages = by_run(folder / "agent_messages.jsonl")
     artifacts = by_run(folder / "artifacts.jsonl")
+    model_calls = by_run(folder / "model_calls.jsonl")
     groups = {}
     seen_ids = set()
     for row in rows:
@@ -39,8 +40,20 @@ def check_log(terminal):
         seen_ids.update(evidence_ids)
         for decision in decisions.get(run_id, []):
             assert set(decision["evidence_refs"]) <= evidence_ids
-        versions = [message["context_version"] for message in messages[run_id]]
-        assert versions == sorted(set(versions))
+        if messages[run_id] and "message_sequence" in messages[run_id][0]:
+            assert [message["message_sequence"] for message in messages[run_id]] == list(range(1, len(messages[run_id]) + 1))
+            calls = model_calls.get(run_id, [])
+            indexed_messages = {message["message_id"]: message for message in messages[run_id]}
+            assert len(calls) == int(row["model_calls"])
+            for call in calls:
+                started = indexed_messages[call["request_id"]]
+                finished = indexed_messages[call["response_id"]]
+                assert started["context_version"] == finished["context_version"] == call["context_version"]
+                assert started["model_call_id"] == finished["model_call_id"] == call["model_call_id"]
+                assert started["monotonic_ns"] <= finished["monotonic_ns"]
+        else:
+            versions = [message["context_version"] for message in messages[run_id]]
+            assert versions == sorted(set(versions))
         phase = {message["task_id"]: message for message in messages[run_id] if message["message_type"] == "ACTION_APPLIED"}
         observed = trace["concurrency_events"]
         active, peak, starts = set(), 0, []
@@ -66,6 +79,7 @@ def check_log(terminal):
                 assert terminal_events[parent]["monotonic_ns"] <= task["submitted_ns"] <= task["started_ns"]
                 if parent in phase:
                     assert phase[parent]["payload"]["applied"] == "CONTINUE_EXECUTION"
+                    assert phase[parent]["payload"]["accepted"]
                     assert phase[parent]["monotonic_ns"] <= task["submitted_ns"]
         if agent["mode"] == "mock" and row["case_id"] == "E5-08":
             upstream = next(fact for fact in facts[run_id] if fact["task_id"] == "A")

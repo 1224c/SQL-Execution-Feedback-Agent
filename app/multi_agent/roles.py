@@ -1,3 +1,4 @@
+from app.multi_agent.contracts import check_contract, goal_from_checks
 from app.multi_agent.llm_client import ModelIssue, ModelSession
 from app.multi_agent.schemas import AgentWorkflow, Plan, ReplanProposal, SemanticReview, Verification
 from app.workflow.parameter_resolver import BindingError, resolve_parameters
@@ -31,17 +32,8 @@ class VerifierAgent:
         if task.state != TaskState.SUCCESS or result is None or not result.success:
             return Verification(task_id=task.task_id, execution_status=task.state, rule_status="EXECUTION_FAILED",
                                 rule_issues=[task.failure_reason or "output_unavailable"], evidence_refs=[])
-        issues = []
         contract = request.contracts.get(task.task_id)
-        if contract is not None:
-            if not set(contract.required_columns) <= set(result.columns):
-                issues.append("required_columns_missing")
-            if result.truncated and (contract.require_complete or contract.max_rows is not None):
-                issues.append("result_truncated")
-            if contract.min_rows is not None and len(result.rows) < contract.min_rows:
-                issues.append("too_few_rows")
-            if contract.max_rows is not None and len(result.rows) > contract.max_rows:
-                issues.append("too_many_rows")
+        issues, checks, unknown = check_contract(contract, result) if contract is not None else ([], [], False)
         affected = []
         for downstream in request.workflow.tasks:
             bindings = {name: binding for name, binding in downstream.bindings.items() if binding.source_task == task.task_id}
@@ -52,8 +44,9 @@ class VerifierAgent:
                     issues.append(exc.reason)
                     affected.append(downstream.task_id)
         return Verification(task_id=task.task_id, execution_status=task.state, evidence_refs=[],
-                            rule_status="CONTRACT_VIOLATION" if issues else "VALID",
-                            rule_issues=list(dict.fromkeys(issues)), affected_task_ids=affected)
+                            rule_status="CONTRACT_VIOLATION" if issues else "UNKNOWN" if unknown else "VALID",
+                            rule_issues=list(dict.fromkeys(issues)), affected_task_ids=affected,
+                            value_checks=checks, goal_status=goal_from_checks(checks, prerequisites_met=not issues and not unknown))
 
     def review(self, model: ModelSession, verification: Verification, context: dict) -> None:
         response = model.ask("verifier", "verify", SemanticReview, {
