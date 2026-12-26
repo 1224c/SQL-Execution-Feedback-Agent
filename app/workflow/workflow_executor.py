@@ -110,6 +110,7 @@ class _RunContext:
         task_executors: Mapping[str, SQLExecutor], timeout: float, observer: WorkflowObserver | None,
     ):
         self.tasks = {task.task_id: task for task in workflow.tasks}
+        self.external_inputs = dict(workflow.external_inputs)
         self.states = StateManager(self.tasks)
         self.records = {
             key: TaskResult(task_id=key, sql=self.tasks[key].sql, depends_on=self.tasks[key].depends_on)
@@ -170,7 +171,7 @@ class _RunContext:
             self._finish(task_id, TaskState.FAILED, record.failure_reason)
             return None
         try:
-            record.params = resolve_parameters(task, self.upstream)
+            record.params = resolve_parameters(task, self.upstream, external_inputs=self.external_inputs)
         except BindingError as exc:
             record.failure_reason = exc.reason
             record.failure_detail = str(exc)

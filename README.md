@@ -165,6 +165,22 @@ SQL 执行成功、列与类型契约满足、整体目标支持分别记录。�
 
 [多智能体架构](docs/multi_agent_architecture.md) · [实验五协议](docs/experiment_5_protocol.md) · [实验五最终验收](docs/experiment_5_final_validation_report.md) · [DeepSeek API 文档](https://api-docs.deepseek.com/)
 
+### 实验六第一阶段 · 从外部 SQL 自主构建初始 DAG
+
+`auto-dag-plan` 只分析、规划、校验并导出 DAG。`auto-dag-run` 在通过后复用原执行器与反馈检查点。输入文件声明 SQL、参数和结果契约，外部实值由驱动绑定。两条命令均支持 `rule`、`mock` 与配置好的 `real` 模式。
+
+```powershell
+uv run python -m app.cli auto-dag-plan --file data/auto_dag_demo.json --agent-mode mock
+uv run python -m app.cli auto-dag-run --file data/auto_dag_demo.json --agent-mode mock --scheduler dag_parallel --max-workers 4
+uv run python -m app.evaluation.auto_dag_experiment --mode mock --repetitions 3
+uv run python -m app.evaluation.auto_dag_experiment --mode rule --plan-only --repetitions 3
+uv run python scripts/validate_auto_dag_real.py
+```
+
+日常执行命令使用当前 `.env` 的 MySQL，基准使用隔离实例。真实模型专项默认干跑，需明确授权新的调用预算才会发送付费请求。
+
+[初始 DAG 构建架构](docs/auto_dag_planning_architecture.md) · [实验六协议](docs/experiment_6_stage_1_protocol.md) · [实验六验收](docs/experiment_6_stage_1_report.md)
+
 ### 单条查询和策略对照
 
 先运行一条有效查询。CLI 返回读取的行、完成状态和执行轨迹。

@@ -106,10 +106,18 @@ def audit_evidence(request: AgentWorkflow, run: AgentRun) -> tuple[list[str], in
                 or saved.rule_issues != rule.rule_issues or saved.value_checks != rule.value_checks
                 or saved.goal_status != rule.goal_status):
             issues.add("verification_evidence_mismatch")
-        declared = next(node.bindings for node in request.workflow.tasks if node.task_id == key)
+        node = next(node for node in request.workflow.tasks if node.task_id == key)
+        declared = node.bindings
         if set(fact.binding_sources) != set(task.params):
             issues.add("binding_lineage")
         for name, source in fact.binding_sources.items():
+            if name in node.external_bindings:
+                external_key = node.external_bindings[name]
+                value = request.workflow.external_inputs[external_key]
+                if (source != {"source_type": "EXTERNAL_INPUT", "source_key": external_key}
+                        or type(task.params.get(name)) is not type(value) or task.params[name] != value):
+                    issues.add("binding_lineage")
+                continue
             binding = declared.get(name)
             parent = run.facts.get(binding.source_task) if binding else None
             if (parent is None or parent.artifact_id not in run.artifacts or source != {

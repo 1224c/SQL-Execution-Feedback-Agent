@@ -2,7 +2,7 @@ from heapq import heapify, heappop, heappush
 
 from sqlglot.errors import SqlglotError
 
-from app.database.parameters import PARAMETER_NAME, parameter_markers
+from app.database.parameters import PARAMETER_NAME, is_bindable_scalar, parameter_markers
 from app.workflow.schemas import Workflow
 
 
@@ -35,12 +35,17 @@ def topological_order(workflow: Workflow) -> list[str]:
                 raise InvalidWorkflow(f"{task.task_id}: invalid binding {name}")
             if binding.source_task not in dependencies:
                 raise InvalidWorkflow(f"{task.task_id}: binding {name} requires a declared dependency")
+        if task.bindings.keys() & task.external_bindings.keys() or any(
+            not PARAMETER_NAME.fullmatch(name) or key not in workflow.external_inputs
+            or not is_bindable_scalar(workflow.external_inputs[key]) for name, key in task.external_bindings.items()
+        ):
+            raise InvalidWorkflow(f"{task.task_id}: invalid external binding")
         try:
             markers = parameter_markers(task.sql)
         except (SqlglotError, RecursionError):
             # 无法解析的 SQL 由节点校验记录，合法工作流中的独立节点仍可执行。
             continue
-        if {name for _, _, name in markers} != task.bindings.keys():
+        if {name for _, _, name in markers} != task.bindings.keys() | task.external_bindings.keys():
             raise InvalidWorkflow(f"{task.task_id}: named placeholders and bindings differ")
 
     ready = [index for index, degree in enumerate(indegrees) if degree == 0]

@@ -1,15 +1,9 @@
-from datetime import date, datetime
 from decimal import Decimal
 from math import isfinite
 
+from app.database.parameters import NATIVE_TYPES
 from app.multi_agent.schemas import Contract, GoalStatus, ValueCheck, ValueConstraint
 from app.schemas import ExecutionResult
-
-NATIVE_TYPES = {
-    "integer": int, "decimal": Decimal, "float": float, "boolean": bool,
-    "string": str, "date": date, "datetime": datetime,
-}
-
 
 def matches(value, constraint: ValueConstraint) -> bool:
     operand = constraint.value

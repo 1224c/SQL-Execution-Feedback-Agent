@@ -1,0 +1,108 @@
+{
+  "workflow_id": "department_metrics",
+  "goal": "Find the approved Engineering department and report its employee count and average salary",
+  "tasks": [
+    {
+      "task_id": "T7",
+      "description": "Produce employee_count for the research workflow",
+      "sql": "SELECT /* auto6_T7 */ COUNT(*) AS employee_count FROM employee WHERE department_id = :dept_id",
+      "inputs": {
+        "dept_id": {
+          "type": "integer",
+          "description": "Approved department identifier"
+        }
+      },
+      "outputs": {
+        "employee_count": {
+          "type": "integer",
+          "description": "Employee count"
+        }
+      },
+      "contract": {
+        "value_constraints": [
+          {
+            "column": "employee_count",
+            "operator": "range",
+            "value": [
+              0,
+              100
+            ]
+          }
+        ]
+      },
+      "checkpoint": false
+    },
+    {
+      "task_id": "T2",
+      "description": "Produce department_id for the research workflow",
+      "sql": "SELECT /* auto6_T2 */ id AS department_id FROM department WHERE department_name = :target_department",
+      "inputs": {
+        "target_department": {
+          "type": "string",
+          "description": "Department name"
+        }
+      },
+      "outputs": {
+        "department_id": {
+          "type": "integer",
+          "description": "Approved department identifier"
+        }
+      },
+      "contract": {
+        "min_rows": 1,
+        "max_rows": 1,
+        "value_constraints": [
+          {
+            "column": "department_id",
+            "operator": "eq",
+            "value": 1
+          }
+        ]
+      },
+      "checkpoint": false
+    },
+    {
+      "task_id": "T9",
+      "description": "Produce avg_salary for the research workflow",
+      "sql": "SELECT /* auto6_T9 */ AVG(salary) AS avg_salary FROM employee WHERE department_id = :department_key",
+      "inputs": {
+        "department_key": {
+          "type": "integer",
+          "description": "Approved department identifier"
+        }
+      },
+      "outputs": {
+        "avg_salary": {
+          "type": "decimal",
+          "description": "Mean salary"
+        }
+      },
+      "contract": {
+        "value_constraints": [
+          {
+            "column": "avg_salary",
+            "operator": "range",
+            "value": [
+              0,
+              1000000
+            ]
+          }
+        ]
+      },
+      "checkpoint": false
+    }
+  ],
+  "external_inputs": {
+    "target_department": "Engineering"
+  },
+  "schema_metadata": {
+    "department": {
+      "id": "integer",
+      "department_name": "string"
+    },
+    "employee": {
+      "department_id": "integer",
+      "salary": "decimal"
+    }
+  }
+}

@@ -4,11 +4,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.database.parameters import ColumnType
 from app.workflow.schemas import TaskState, Workflow, WorkflowRunResult
 
 Mode = Literal["static", "mock", "real"]
 ShortText = Annotated[str, Field(min_length=1, max_length=600)]
-ColumnType = Literal["integer", "decimal", "float", "boolean", "string", "date", "datetime"]
 GoalStatus = Literal["SUPPORTED", "VIOLATED", "UNKNOWN"]
 Scalar = bool | int | float | str
 
@@ -221,6 +221,8 @@ class AgentMessage(BaseModel):
 
 
 class ModelCall(BaseModel):
+    input_tokens: int | None = None
+    output_tokens: int | None = None
     role: str
     phase: str
     outcome: str

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.database.parameters import ColumnType
 from app.schemas import ExecutionResult, Feedback
 
 
@@ -14,6 +15,7 @@ class ParameterBinding(BaseModel):
     source_task: str
     column: str
     mode: Literal["scalar"] = "scalar"
+    value_type: ColumnType | None = None
 
 
 class SQLTask(BaseModel):
@@ -24,6 +26,7 @@ class SQLTask(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
     description: str | None = None
     bindings: dict[str, ParameterBinding] = Field(default_factory=dict)
+    external_bindings: dict[str, str] = Field(default_factory=dict)
 
 
 class Workflow(BaseModel):
@@ -31,6 +34,7 @@ class Workflow(BaseModel):
 
     workflow_id: str = Field(min_length=1)
     tasks: list[SQLTask]
+    external_inputs: dict[str, Any] = Field(default_factory=dict, repr=False)
 
 
 class TaskState(StrEnum):

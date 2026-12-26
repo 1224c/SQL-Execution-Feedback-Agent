@@ -17,6 +17,8 @@ class LLMReply:
     tokens: int | None = None
     provider_response_id: str | None = None
     provider_model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class LLMClient(Protocol):
@@ -65,6 +67,8 @@ class OpenAIClient:
         return LLMReply(
             content or "", response.usage.total_tokens if response.usage else None,
             provider_response_id=response.id, provider_model=response.model,
+            input_tokens=getattr(response.usage, "prompt_tokens", None),
+            output_tokens=getattr(response.usage, "completion_tokens", None),
         )
 
 

@@ -4,13 +4,16 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from math import isfinite
-from typing import Any
+from typing import Any, Literal
 
 import sqlglot
 from sqlglot.tokens import TokenType
 
 PARAMETER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SCALAR_TYPES = (str, bool, int, float, Decimal, date, datetime, time, timedelta)
+ColumnType = Literal["integer", "decimal", "float", "boolean", "string", "date", "datetime"]
+NATIVE_TYPES = {"integer": int, "decimal": Decimal, "float": float, "boolean": bool,
+                "string": str, "date": date, "datetime": datetime}
 
 
 def parameter_markers(sql: str) -> list[tuple[int, int, str]]:

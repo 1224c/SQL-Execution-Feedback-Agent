@@ -10,6 +10,7 @@ from app.agent.llm_client import OpenAIClient
 from app.agent.orchestrator import Orchestrator
 from app.agent.sql_repairer import SQLRepairer
 from app.config import RunConfig, Settings
+from app.auto_dag.runtime import add_commands as add_auto_dag_commands, run_cli as run_auto_dag
 from app.database.connection import check_database, describe_error
 from app.database.schema_reader import SchemaReader
 from app.database.sql_executor import SQLExecutor
@@ -77,6 +78,7 @@ def parser() -> argparse.ArgumentParser:
     agent.add_argument("--max-workers", type=positive)
     agent.add_argument("--max-model-calls", type=positive, default=24)
     agent.add_argument("--max-agent-rounds", type=positive, default=12)
+    add_auto_dag_commands(subcommands, positive, nonnegative)
     for experiment in (run, benchmark):
         experiment.add_argument("--max-repairs", type=nonnegative)
         experiment.add_argument("--no-repair", action="store_true", help="保留修正决策，但关闭修正调用")
@@ -98,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         config = settings.run
+        if args.command in ("auto-dag-plan", "auto-dag-run"):
+            return run_auto_dag(args, settings, logger)
         if args.command == "agent-workflow-run":
             request = load_agent_workflow(args.file, args.workflow_id)
             scheduler = make_scheduler(args.scheduler, args.max_workers)

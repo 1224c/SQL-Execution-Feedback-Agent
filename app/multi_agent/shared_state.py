@@ -62,7 +62,8 @@ class SharedWorkflowState:
                 }
                 if disclosed_text:
                     self.model_text[artifact_id] = disclosed_text
-        lineage = {}
+        lineage = {name: {"source_type": "EXTERNAL_INPUT", "source_key": key}
+                   for name, key in self.tasks[task.task_id].external_bindings.items() if name in task.params}
         for name, binding in self.tasks[task.task_id].bindings.items():
             upstream = self.facts.get(binding.source_task)
             if name in task.params and upstream and upstream.artifact_id:
@@ -103,7 +104,8 @@ class SharedWorkflowState:
             "plan_version": 1, "task_goal": self.request.task_goal, "status": self.status.value,
             "tasks": [{"task_id": task.task_id, "depends_on": list(task.depends_on), "description": task.description,
                        "checkpoint": task.task_id in self.request.checkpoints,
-                       "bindings": {key: value.model_dump() for key, value in task.bindings.items()},
+                       "bindings": {key: value.model_dump(exclude_none=True) for key, value in task.bindings.items()},
+                       **({"external_bindings": dict(task.external_bindings)} if task.external_bindings else {}),
                        "contract": self.request.contracts[task.task_id].model_dump()
                        if task.task_id in self.request.contracts else None} for task in self.tasks.values()],
             "states": {key: value.value for key, value in self.states.items()},

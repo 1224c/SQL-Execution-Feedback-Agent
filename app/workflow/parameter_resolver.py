@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from typing import Any
 
-from app.database.parameters import is_bindable_scalar
+from app.database.parameters import NATIVE_TYPES, is_bindable_scalar
 from app.schemas import ExecutionResult
 from app.workflow.schemas import SQLTask
 
@@ -12,8 +12,13 @@ class BindingError(ValueError):
         self.reason = reason
 
 
-def resolve_parameters(task: SQLTask, results: Mapping[str, ExecutionResult]) -> dict[str, Any]:
+def resolve_parameters(task: SQLTask, results: Mapping[str, ExecutionResult], *,
+                       external_inputs: Mapping[str, Any] | None = None) -> dict[str, Any]:
     params = {}
+    for name, key in task.external_bindings.items():
+        if external_inputs is None or key not in external_inputs or not is_bindable_scalar(external_inputs[key]):
+            raise BindingError("binding_external_unavailable", name)
+        params[name] = external_inputs[key]
     for name, binding in task.bindings.items():
         result = results.get(binding.source_task)
         if result is None or not result.success:
@@ -33,5 +38,7 @@ def resolve_parameters(task: SQLTask, results: Mapping[str, ExecutionResult]) ->
             raise BindingError("binding_null_value", name)
         if not is_bindable_scalar(value):
             raise BindingError("binding_unsupported_value", name)
+        if binding.value_type is not None and type(value) is not NATIVE_TYPES[binding.value_type]:
+            raise BindingError("binding_type_mismatch", name)
         params[name] = value
     return params

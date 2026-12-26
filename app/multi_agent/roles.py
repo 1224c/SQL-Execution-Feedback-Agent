@@ -1,4 +1,5 @@
 from app.multi_agent.contracts import check_contract, goal_from_checks
+from app.auto_dag.schemas import InitialReview, Proposal
 from app.multi_agent.llm_client import ModelIssue, ModelSession
 from app.multi_agent.schemas import AgentWorkflow, Plan, ReplanProposal, SemanticReview, Verification
 from app.workflow.parameter_resolver import BindingError, resolve_parameters
@@ -8,6 +9,9 @@ from app.workflow.schemas import TaskResult, TaskState
 class PlannerAgent:
     def __init__(self, model: ModelSession):
         self.model = model
+
+    def generate_initial_plan(self, context: dict) -> Proposal:
+        return self.model.ask("planner", "initial_plan", Proposal, context)
 
     def plan(self, context: dict, checkpoints: list[str]) -> Plan:
         plan = self.model.ask("planner", "plan", Plan, {"snapshot": context, "checkpoints": checkpoints})
@@ -27,6 +31,10 @@ class PlannerAgent:
 
 class VerifierAgent:
     @staticmethod
+    def review_initial_plan(model: ModelSession, context: dict) -> InitialReview:
+        return model.ask("verifier", "initial_review", InitialReview, context)
+
+    @staticmethod
     def rules(request: AgentWorkflow, task: TaskResult) -> Verification:
         result = task.execution
         if task.state != TaskState.SUCCESS or result is None or not result.success:
@@ -39,7 +47,8 @@ class VerifierAgent:
             bindings = {name: binding for name, binding in downstream.bindings.items() if binding.source_task == task.task_id}
             if bindings:
                 try:
-                    resolve_parameters(downstream.model_copy(update={"bindings": bindings}), {task.task_id: result})
+                    resolve_parameters(downstream.model_copy(update={"bindings": bindings, "external_bindings": {}}),
+                                       {task.task_id: result})
                 except BindingError as exc:
                     issues.append(exc.reason)
                     affected.append(downstream.task_id)
